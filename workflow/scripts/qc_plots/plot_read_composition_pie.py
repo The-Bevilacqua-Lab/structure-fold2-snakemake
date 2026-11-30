@@ -1,4 +1,4 @@
-"""Pie chart of where each sample's reads go: mRNA, rRNA, lncRNA, other, unmapped
+"""Pie chart of where each sample's reads go: mRNA, rRNA, other, unmapped
 (plot_read_composition_pie rule, report.smk).
 
 Input: read_composition_summary.tsv (pie_<slice> columns: every read entering Bowtie2 in exactly one

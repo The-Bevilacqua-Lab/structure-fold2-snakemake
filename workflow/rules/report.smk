@@ -8,9 +8,8 @@ COMPOSITION_SUMMARY = f"{config['output_dir']}/qc/read_composition_summary.tsv"
 COMPOSITION_PIE = f"{config['output_dir']}/qc/read_composition_pie.png"
 COMPOSITION_PIE_MAPPED = f"{config['output_dir']}/qc/read_composition_pie_mapped.png"
 COMPOSITION_PIE_TSV = f"{config['output_dir']}/qc/read_composition_pie.tsv"
-# lncRNA is its own type only when an lncRNA set is configured (lncrna_fasta / lncrna_gff / lncrna_gtf)
-COMPOSITION_TYPES = (["mRNA", "rRNA", "ncRNA"] + (["lncRNA"] if "lncrna" in EXTRA_RNA else [])
-                     + ["positive_control", "other"])
+# target types: base transcriptome = mRNA, ncRNA set = ncRNA, rrna_ids = rRNA (from either), positive control
+COMPOSITION_TYPES = ["mRNA", "rRNA", "ncRNA", "positive_control", "other"]
 # Pie slices: a read goes to the first of these types its forward-strand alignments hit, else
 # "other" (other ncRNA, positive control, unannotated, antisense-only), or "unmapped"
 if not config.get("read_composition_priority"):     # default list: keep the types this run has
@@ -24,41 +23,37 @@ PIE_SLICES = list(READ_COMPOSITION_PRIORITY) + ["other", "unmapped"]
 
 rule transcript_categories:
     """
-    Transcript ID -> target type, from the FASTAs the transcriptome was built from:
-    base transcriptome = mRNA (records whose header carries an Ensembl-style transcript_biotype
-    other than protein_coding: rRNA -> rRNA, else ncRNA), the rRNA set = rRNA, the ncRNA set =
-    ncRNA (rRNA where its gff/gtf marks the transcript as rRNA), the lncRNA set = lncRNA,
-    positive_control_fasta = positive_control. Later sources override earlier ones.
+    Transcript ID -> target type, from the FASTAs the transcriptome was built from: base
+    transcriptome = mRNA, ncRNA set = ncRNA, positive_control_fasta = positive_control; then the
+    rrna_ids = rRNA (in genotype mode an ID also matches <genotype>__<ID>).
     """
     input:
         base=_source_transcriptome,
         extras=_extra_transcriptome_fastas,
+        rrna=[RRNA_IDS_FILE] if RRNA_IDS_FILE else [],
     output:
         f"{TMP}/resources/transcript_categories.tsv",
     params:
-        # gffread headers carry no biotype: label the base records from the annotation(s) they came from
-        base_ann=" ".join(
-            [f"--base-annotation {g}{GENOTYPE_SEP} {GENOTYPES[g]['gff']}" for g in GENOTYPE_NAMES] if GENOTYPE_MODE
-            else ([f"--base-annotation - {config['gff']}"] if TRANSCRIPT_SOURCE == "gffread" else [])),
+        # same order as _extra_transcriptome_fastas: a duplicated ID keeps its first copy's type
         sets=" ".join(
-            [f"--set ncRNA {EXTRA_RNA['ncrna']['fasta']} {EXTRA_RNA['ncrna'].get('annotation', '')}".rstrip()
-             if "ncrna" in EXTRA_RNA else ""]
-            + [f"--set lncRNA {EXTRA_RNA['lncrna']['fasta']}" if "lncrna" in EXTRA_RNA else ""]
-            + [f"--set rRNA {EXTRA_RNA['rrna']['fasta']}" if "rrna" in EXTRA_RNA else ""]
-            + [f"--set positive_control {config['positive_control_fasta']}"
-               if config.get("positive_control_fasta") else ""]),
+            ([f"--set positive_control {config['positive_control_fasta']}"]
+             if config.get("positive_control_fasta") else [])
+            + ([f"--set ncRNA {NCRNA_SET}"] if NCRNA_SET else [])),
+        rrna=" ".join((["--rrna-ids-file", RRNA_IDS_FILE] if RRNA_IDS_FILE else [])
+                      + (["--rrna-ids"] + RRNA_IDS if RRNA_IDS else [])
+                      + ([f"--genotype-sep {GENOTYPE_SEP}"] if GENOTYPE_MODE else [])),
     conda:
         "../envs/biopython.yaml"
     log:
         "logs/transcript_categories.log",
     shell:
-        "python3 workflow/scripts/qc_plots/transcript_categories.py --base {input.base} {params.base_ann} {params.sets} "
+        "python3 workflow/scripts/qc_plots/transcript_categories.py --base {input.base} {params.sets} {params.rrna} "
         "--out {output} > {log} 2>&1"
 
 
 rule read_composition:
     """
-    Reads of one sample by target type (mRNA / rRNA / ncRNA / lncRNA / positive control), from
+    Reads of one sample by target type (mRNA / rRNA / ncRNA / positive control), from
     every read in the merged, unfiltered SAM (unmapped reads included). Only forward-strand
     alignments give a type, as in the reactivity (sam_filter drops reverse-strand ones):
       unique_<type>  reads with exactly one alignment
@@ -131,7 +126,7 @@ rule aggregate_read_composition:
 
 
 rule plot_read_composition_pie:
-    """One pie per sample (+ all samples pooled): mRNA / rRNA / lncRNA / other / unmapped; and the same
+    """One pie per sample (+ all samples pooled): read_composition_priority types / other / unmapped; and the same
     for mapped reads only (no unmapped slice)."""
     input:
         COMPOSITION_SUMMARY,
@@ -173,13 +168,14 @@ def report_inputs(wildcards):
         d["upset_merged"] = f"{out}/qc/covered_transcripts_upset_merged.png"
     if config.get("positive_control_fasta"):
         d["positive_control"] = f"{out}/qc/positive_control_alignment_summary.tsv"
-    if POSITIVE_CONTROL_IS_P4P6:
-        # only the final reactivities: depth-matched when depth matching is on (built from the
-        # 3' bias-corrected stops when that is on too), else the standard ones
-        p4p6_qc = f"{out}/qc/depth_matched" if DEPTH_MATCHING else f"{out}/qc"
-        d["p4p6_all"] = f"{p4p6_qc}/p4p6_all_samples.png"
-        d["p4p6_roc"] = f"{p4p6_qc}/p4p6_roc.png"
-        d["p4p6_auc"] = f"{p4p6_qc}/p4p6_auc.csv"
+    # only the final reactivities: depth-matched when depth matching is on (built from the
+    # 3' bias-corrected stops when that is on too), else the standard ones
+    pc_qc = f"{out}/qc/depth_matched" if DEPTH_MATCHING else f"{out}/qc"
+    if POSITIVE_CONTROL_STRUCTURE:
+        d["pc_roc"] = f"{pc_qc}/positive_control_roc.png"
+        d["pc_auc"] = f"{pc_qc}/positive_control_auc.csv"
+    if POSITIVE_CONTROL_XRNA:
+        d["pc_structure"] = f"{pc_qc}/positive_control_structure_all_samples.png"
     if BIAS_CORRECTION:
         d["bias_models"] = expand(f"{out}/{{id}}/3prime_bias_correction/model.tsv", id=IDS)
         d["bias_coverage_plots"] = expand(f"{out}/{{id}}/3prime_bias_correction/coverage_residual_metagene.png", id=IDS)
@@ -221,10 +217,11 @@ def _report_settings():
         "3_prime_bias_correction": BIAS_CORRECTION,
         "depth_matching": DEPTH_MATCHING,
         "heat correction (temperature column)": HEAT_CORRECTION,
-        "positive_control_name": config.get("positive_control_name", "—"),
-        "ncRNA set": EXTRA_RNA.get("ncrna", {}).get("source", "—"),
-        "lncRNA set": EXTRA_RNA.get("lncrna", {}).get("source", "—"),
-        "rRNA set": EXTRA_RNA.get("rrna", {}).get("source", "—"),
+        "positive_control_name": POSITIVE_CONTROL_NAME or "—",
+        "positive_control_structure": POSITIVE_CONTROL_STRUCTURE or "—",
+        "positive_control_roc_reactive_pairs": " ".join(POSITIVE_CONTROL_REACTIVE_PAIRS) or "—",
+        "ncRNA set": NCRNA_SOURCE or "—",
+        "rrna_ids": (RRNA_IDS_FILE or f"{len(RRNA_IDS)} IDs") if (RRNA_IDS_FILE or RRNA_IDS) else "—",
         "read_composition_priority": " > ".join(READ_COMPOSITION_PRIORITY),
     }
     if TRANSCRIPT_SOURCE == "gffread":
@@ -236,6 +233,9 @@ def _report_settings():
     if BIAS_CORRECTION:
         s["3_prime_bias_reference"] = BIAS_REFERENCE
         s["3_prime_bias_training"] = BIAS_TRAINING
+        s["3_prime_bias_coding_only"] = BIAS_CODING_ONLY
+        if BIAS_TRANSCRIPTS:
+            s["3_prime_bias_transcripts"] = BIAS_TRANSCRIPTS
     if GENOTYPE_MODE:
         for g in GENOTYPE_NAMES:
             s[f"genotype {g}"] = f"{GENOTYPES[g]['genome']} + {GENOTYPES[g]['gff']}"
@@ -245,13 +245,11 @@ def _report_settings():
         for r, spec in GENOME_CHECK_REFS.items():
             s[f"genome_check ({r})"] = (f"{spec['index'] or spec['genome']} + "
                                        f"{spec['annotation'] or 'no annotation'}")
-    s["reactivity_normalization"] = REACTIVITY_NORMALIZATION + (
-        f" (>= {REACTIVITY_MIN_GU} G/U positions)" if REACTIVITY_NORMALIZATION == "gu" else "")
+    s["gu_normalization"] = (f"on (>= {GU_NORMALIZATION_MIN_GU} G/U positions)" if GU_NORMALIZATION
+                             else "off (mean over all positions)")
     if DEPTH_MATCHING:
         s["depth_matching_draws"] = DEPTH_MATCHING_DRAWS
         s["depth_matching_match_minus"] = DEPTH_MATCHING_MATCH_MINUS
-        s["depth_matching_normalization"] = DEPTH_MATCHING_NORMALIZATION + (
-            f" (>= {DEPTH_MATCHING_MIN_GU} G/U positions)" if DEPTH_MATCHING_NORMALIZATION == "gu" else "")
     return s
 
 

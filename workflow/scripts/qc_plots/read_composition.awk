@@ -8,7 +8,7 @@
 #   typed_<type>  : reads whose forward alignments all hit transcripts of that one type
 #   type_ambiguous: reads whose forward alignments hit more than one type
 #   pie_<slice>   : every read in exactly one slice: unmapped; otherwise the first type in -v pie
-#                   (priority order, e.g. "rRNA mRNA lncRNA") its forward alignments hit; otherwise other
+#                   (priority order, e.g. "rRNA mRNA") its forward alignments hit; otherwise other
 #                   (other ncRNA, positive control, unannotated, antisense-only)
 # -v s=<sample> -v types="<type list>" -v pie="<priority list>"; first file: "<id>\t<type>".
 function flush(   i, slice) {

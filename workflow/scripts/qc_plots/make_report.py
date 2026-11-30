@@ -259,7 +259,7 @@ if "genome_check_summary" in inp:
     add("genome-check", "Transcriptome-unaligned reads on the genome", body)
 
 # ----------------------------------------------------------------- positive control
-if "positive_control" in inp or "p4p6_all" in inp:
+if "positive_control" in inp or "pc_structure" in inp or "pc_roc" in inp:
     body = ""
     if "positive_control" in inp:
         pc = pd.read_csv(inp["positive_control"], sep="\t").set_index("sample")
@@ -268,18 +268,22 @@ if "positive_control" in inp or "p4p6_all" in inp:
         body += table(pc, intcols=("total_mapped", "positive_control_reads"), floatfmt="{:,.4f}")
     steps = [name for key, name in [("3_prime_bias_correction", "3′ bias-corrected"), ("depth_matching", "depth-matched")]
              if P.settings.get(key)]
-    if "p4p6_all" in inp or "p4p6_roc" in inp:
+    pc_name = P.settings.get("positive_control_name", "positive control")
+    if "pc_structure" in inp or "pc_roc" in inp:
         body += ('<p class="note">Final reactivities' + (f" ({', '.join(steps)})" if steps else " (no 3′ bias "
                  "correction or depth matching)") + ', i.e. the ones written for downstream use.</p>')
-    if "p4p6_all" in inp:
-        body += img_tag(inp["p4p6_all"], "p4p6 reactivity on the P4-P6 secondary structure, every reactivity ID")
-    if "p4p6_roc" in inp:
-        body += ('<h3>Reactivity vs known structure</h3><p class="note">ROC over A/C residues: positive = unpaired, '
-                 'negative = in a Watson–Crick–Franklin pair (A–U, C–G); A/C in other pairs are left out. '
-                 'High reactivity predicts unpaired. AUC = chance an unpaired A/C is more reactive than a WCF-paired one.</p>')
-        if "p4p6_auc" in inp:
-            body += table(pd.read_csv(inp["p4p6_auc"]).set_index("label"), floatfmt="{:,.4f}")
-        body += img_tag(inp["p4p6_roc"], "p4p6 ROC: unpaired vs WCF-paired A/C")
+    if "pc_structure" in inp:
+        body += img_tag(inp["pc_structure"], f"{pc_name} reactivity on its secondary structure, every reactivity ID")
+    if "pc_roc" in inp:
+        rx = P.settings.get("positive_control_roc_reactive_pairs", "—")
+        rx_text = "" if rx == "—" else f" or in a {esc(rx)} pair (counted as reactive)"
+        body += ('<h3>Reactivity vs known structure</h3><p class="note">ROC over A/C residues: positive = unpaired'
+                 + rx_text + ', negative = in a Watson–Crick–Franklin pair (A–U, C–G); A/C in other pairs are left '
+                 'out. High reactivity predicts a positive. AUC = chance a positive A/C is more reactive than a '
+                 'WCF-paired one.</p>')
+        if "pc_auc" in inp:
+            body += table(pd.read_csv(inp["pc_auc"]).set_index("label"), floatfmt="{:,.4f}")
+        body += img_tag(inp["pc_roc"], f"{pc_name} ROC: positive vs WCF-paired A/C")
     add("positive-control", "Positive control", body)
 
 # ----------------------------------------------------------------- specificity

@@ -1,89 +1,104 @@
 ############################################################################
-# Positive-control structure plot: p4p6 ONLY.
+# Positive control vs its known structure (included when positive_control_structure or
+# positive_control_xrna is set; see settings.smk).
 #
-# Colors p4p6 DMS reactivity onto the Tetrahymena group I intron P4-P6
-# domain secondary structure (workflow/scripts/qc_plots/plot_p4p6_structure.py, matplotlib), using the XRNA drawing in
-# resources/p4p6/p4p6.xrna (structure + nucleotide coordinates). The p4p6
-# construct (resources/p4p6/p4p6.fa) carries 2 extra 5' nucleotides, so
-# reactivity position p is drawn at XRNA nucleotide p - 2.
+#   plot_positive_control_roc           ROC + AUC of reactivity vs the structure (dot-bracket/CT/XRNA)
+#   plot_positive_control_structure*    reactivity coloured onto the XRNA drawing (XRNA only)
+#
+# Both scripts line the structure's sequence up with the positive_control_name record of
+# positive_control_fasta (or use positive_control_offset) and stop if they disagree.
+# Depth-matched versions are in depth_matching.smk.
 ############################################################################
 
-P4P6_XRNA = "resources/p4p6/p4p6.xrna"
+PC_LABEL = f"Positive control ({POSITIVE_CONTROL_NAME})"
+# shared script arguments: sequence, name and offset
+PC_ARGS = (f"--fasta {config['positive_control_fasta']} --transcript {POSITIVE_CONTROL_NAME} "
+           f"{POSITIVE_CONTROL_OFFSET_ARG}")
+# ROC only: which pair types count as positives
+PC_ROC_ARGS = f"{PC_ARGS} {POSITIVE_CONTROL_REACTIVE_ARG}"
 
 
-rule plot_p4p6_react:
-    """p4p6 reactivity on the P4-P6 structure, one ID."""
-    input:
-        react=f"{config['output_dir']}/{{id}}/reactivity.csv",
-        xrna=P4P6_XRNA,
-    output:
-        report(
-            f"{config['output_dir']}/{{id}}/p4p6_react.png",
-            category="Positive control (p4p6)",
-            subcategory="Per-replicate",
-            labels={"id": "{id}"},
-            caption="../report_captions/p4p6_react.rst",
-        ),
-    log:
-        "logs/plot_p4p6_react/{id}.log",
-    conda:
-        "../envs/plotnine.yaml"
-    shell:
-        """
-        python3 workflow/scripts/qc_plots/plot_p4p6_structure.py \
-            --inputs {input.react} --labels {wildcards.id} --xrna {input.xrna} \
-            --output {output} >{log} 2>&1
-        """
-
-
-rule plot_p4p6_all_samples:
-    """p4p6 reactivity on the P4-P6 structure, every ID side by side."""
+rule plot_positive_control_roc:
+    """ROC of positive-control reactivity vs its structure: unpaired A/C (positive) vs WCF-paired A/C (negative)."""
     input:
         react=expand(f"{config['output_dir']}/{{id}}/reactivity.csv", id=IDS),
-        xrna=P4P6_XRNA,
-    output:
-        report(
-            f"{config['output_dir']}/qc/p4p6_all_samples.png",
-            category="Positive control (p4p6)",
-            subcategory="All replicates",
-            caption="../report_captions/p4p6_all_samples.rst",
-        ),
-    log:
-        "logs/plot_p4p6_all_samples.log",
-    conda:
-        "../envs/plotnine.yaml"
-    params:
-        labels=IDS,
-    shell:
-        """
-        python3 workflow/scripts/qc_plots/plot_p4p6_structure.py \
-            --inputs {input.react} --labels {params.labels} --xrna {input.xrna} \
-            --output {output} >{log} 2>&1
-        """
-
-
-rule plot_p4p6_roc:
-    """ROC of p4p6 reactivity vs the P4-P6 structure: unpaired A/C (positive) vs WCF-paired A/C (negative)."""
-    input:
-        react=expand(f"{config['output_dir']}/{{id}}/reactivity.csv", id=IDS),
-        xrna=P4P6_XRNA,
+        structure=POSITIVE_CONTROL_STRUCTURE,
+        fasta=config["positive_control_fasta"],
     output:
         plot=report(
-            f"{config['output_dir']}/qc/p4p6_roc.png",
-            category="Positive control (p4p6)",
+            f"{config['output_dir']}/qc/positive_control_roc.png",
+            category=PC_LABEL,
             subcategory="ROC",
         ),
-        auc=f"{config['output_dir']}/qc/p4p6_auc.csv",
+        auc=f"{config['output_dir']}/qc/positive_control_auc.csv",
     log:
-        "logs/plot_p4p6_roc.log",
+        "logs/plot_positive_control_roc.log",
     conda:
         "../envs/plotnine.yaml"
     params:
         labels=IDS,
-        trim3=P4P6_ROC_TRIM3,
+        trim3=POSITIVE_CONTROL_ROC_TRIM3,
+        pc=PC_ROC_ARGS,
     shell:
         """
-        python3 workflow/scripts/qc_plots/plot_p4p6_roc.py \
-            --inputs {input.react} --labels {params.labels} --xrna {input.xrna} --trim3 {params.trim3} \
-            --plot {output.plot} --auc-csv {output.auc} >{log} 2>&1
+        python3 workflow/scripts/qc_plots/plot_positive_control_roc.py \
+            --inputs {input.react} --labels {params.labels} --structure {input.structure} {params.pc} \
+            --trim3 {params.trim3} --plot {output.plot} --auc-csv {output.auc} >{log} 2>&1
         """
+
+
+if POSITIVE_CONTROL_XRNA:
+
+    rule plot_positive_control_structure:
+        """Positive-control reactivity on its XRNA structure drawing, one ID."""
+        input:
+            react=f"{config['output_dir']}/{{id}}/reactivity.csv",
+            xrna=POSITIVE_CONTROL_XRNA,
+            fasta=config["positive_control_fasta"],
+        output:
+            report(
+                f"{config['output_dir']}/{{id}}/positive_control_structure.png",
+                category=PC_LABEL,
+                subcategory="Per-replicate",
+                labels={"id": "{id}"},
+                caption="../report_captions/positive_control_structure.rst",
+            ),
+        log:
+            "logs/plot_positive_control_structure/{id}.log",
+        conda:
+            "../envs/plotnine.yaml"
+        params:
+            pc=PC_ARGS,
+        shell:
+            """
+            python3 workflow/scripts/qc_plots/plot_positive_control_structure.py \
+                --inputs {input.react} --labels {wildcards.id} --xrna {input.xrna} {params.pc} \
+                --output {output} >{log} 2>&1
+            """
+
+    rule plot_positive_control_structure_all_samples:
+        """Positive-control reactivity on its XRNA structure drawing, every ID side by side."""
+        input:
+            react=expand(f"{config['output_dir']}/{{id}}/reactivity.csv", id=IDS),
+            xrna=POSITIVE_CONTROL_XRNA,
+            fasta=config["positive_control_fasta"],
+        output:
+            report(
+                f"{config['output_dir']}/qc/positive_control_structure_all_samples.png",
+                category=PC_LABEL,
+                subcategory="All replicates",
+                caption="../report_captions/positive_control_structure_all_samples.rst",
+            ),
+        log:
+            "logs/plot_positive_control_structure_all_samples.log",
+        conda:
+            "../envs/plotnine.yaml"
+        params:
+            labels=IDS,
+            pc=PC_ARGS,
+        shell:
+            """
+            python3 workflow/scripts/qc_plots/plot_positive_control_structure.py \
+                --inputs {input.react} --labels {params.labels} --xrna {input.xrna} {params.pc} \
+                --output {output} >{log} 2>&1
+            """

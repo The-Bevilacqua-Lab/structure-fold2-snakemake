@@ -84,16 +84,14 @@ def _source_transcriptome(wildcards):
 def _extra_transcriptome_fastas(wildcards):
     """
     Return extra FASTAs to append to the transcriptome before mapping:
-    positive-control sequences (config key positive_control_fasta), rRNA, ncRNA
-    and lncRNA sequences (EXTRA_RNA, settings.smk: rrna_/ncrna_/lncrna_ fasta,
-    or gff/gtf extracted with gffread). Any combination may be set.
+    the positive control (positive_control_fasta) and the ncRNA set (NCRNA_SET, settings.smk:
+    ncrna_fasta, or ncrna_gff extracted with gffread). Either or both may be set.
     """
     extras = []
     if config.get("positive_control_fasta"):
         extras.append(config["positive_control_fasta"])
-    for kind in EXTRA_RNA_CATEGORY:
-        if kind in EXTRA_RNA:
-            extras.append(EXTRA_RNA[kind]["fasta"])
+    if NCRNA_SET:
+        extras.append(NCRNA_SET)
     return extras
 
 
@@ -147,7 +145,7 @@ def get_minus_rtsc_for_reactivity(wildcards):
         # -DMS pooled within each genotype + the other genotype's at aligned positions (genotypes.smk)
         return CROSS_GENOTYPE_MINUS
     if GENOTYPE_MODE and POOL_REPLICATES == "minus":
-        # the ID's own genotype's -DMS only, also on the shared positive control / ncRNAs / lncRNAs
+        # the ID's own genotype's -DMS only, also on the shared positive control / ncRNAs
         return genotype_pooled_minus_rtsc(ID_GENOTYPE[wildcards.id])
     if POOL_REPLICATES in ("minus", "both", "minus_all_plus_by_temperature"):
         return f"{TMP}/output/se/pooled/combined_minus.rtsc"

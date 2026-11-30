@@ -48,7 +48,7 @@ if DEPTH_MATCHING_SHARDS == 1:
             outdirs=[f"{DEPTH_MATCH_DIR}/{id}" for id in IDS],
             draws=DEPTH_MATCHING_DRAWS,
             match_minus="--match-minus" if DEPTH_MATCHING_MATCH_MINUS else "",
-            normalization=f"--normalization {DEPTH_MATCHING_NORMALIZATION} --min-gu {DEPTH_MATCHING_MIN_GU}",
+            normalization=DEPTH_MATCHING_NORM_ARGS,
             key_map=f"--key-map {GENOTYPE_DIR}/depth_matching_key_map.tsv" if GENOTYPE_MODE else "",
         shell:
             """
@@ -91,7 +91,7 @@ else:
             draws=DEPTH_MATCHING_DRAWS,
             n_shards=DEPTH_MATCHING_SHARDS,
             match_minus="--match-minus" if DEPTH_MATCHING_MATCH_MINUS else "",
-            normalization=f"--normalization {DEPTH_MATCHING_NORMALIZATION} --min-gu {DEPTH_MATCHING_MIN_GU}",
+            normalization=DEPTH_MATCHING_NORM_ARGS,
             key_map=f"--key-map {GENOTYPE_DIR}/depth_matching_key_map.tsv" if GENOTYPE_MODE else "",
         shell:
             """
@@ -186,49 +186,57 @@ rule plot_depth_matched_rt_stop_correlation:
         """
 
 
-# p4p6 structure plot and ROC on the depth-matched reactivities (targets requested in targets.smk
-# when the positive control is p4p6); the ROC leaves out the last depth_matching_roc_trim3 nt.
-if POSITIVE_CONTROL_IS_P4P6:
+# Positive-control ROC (and XRNA structure plot) on the depth-matched reactivities (targets requested
+# in targets.smk when a positive-control structure is set); the ROC leaves out the last
+# depth_matching_roc_trim3 nt. PC_ARGS comes from positive_control.smk.
+if POSITIVE_CONTROL_STRUCTURE:
 
-    rule plot_depth_matched_p4p6_all_samples:
-        """Depth-matched p4p6 reactivity on the P4-P6 structure, every ID side by side."""
+    rule plot_depth_matched_positive_control_roc:
+        """ROC of depth-matched positive-control reactivity: unpaired A/C (positive) vs WCF-paired A/C (negative)."""
         input:
             react=expand(f"{DEPTH_MATCH_DIR}/{{id}}/reactivity.csv", id=IDS),
-            xrna=P4P6_XRNA,
+            structure=POSITIVE_CONTROL_STRUCTURE,
+            fasta=config["positive_control_fasta"],
         output:
-            f"{DEPTH_MATCH_QC}/p4p6_all_samples.png",
+            plot=f"{DEPTH_MATCH_QC}/positive_control_roc.png",
+            auc=f"{DEPTH_MATCH_QC}/positive_control_auc.csv",
         log:
-            "logs/plot_depth_matched_p4p6_all_samples.log",
-        conda:
-            "../envs/plotnine.yaml"
-        params:
-            labels=IDS,
-        shell:
-            """
-            python3 workflow/scripts/qc_plots/plot_p4p6_structure.py \
-                --inputs {input.react} --labels {params.labels} --xrna {input.xrna} \
-                --output {output} >{log} 2>&1
-            """
-
-    rule plot_depth_matched_p4p6_roc:
-        """ROC of depth-matched p4p6 reactivity: unpaired A/C (positive) vs WCF-paired A/C (negative)."""
-        input:
-            react=expand(f"{DEPTH_MATCH_DIR}/{{id}}/reactivity.csv", id=IDS),
-            xrna=P4P6_XRNA,
-        output:
-            plot=f"{DEPTH_MATCH_QC}/p4p6_roc.png",
-            auc=f"{DEPTH_MATCH_QC}/p4p6_auc.csv",
-        log:
-            "logs/plot_depth_matched_p4p6_roc.log",
+            "logs/plot_depth_matched_positive_control_roc.log",
         conda:
             "../envs/plotnine.yaml"
         params:
             labels=IDS,
             trim3=DEPTH_MATCHING_ROC_TRIM3,
+            pc=PC_ROC_ARGS,
+            title=f"{POSITIVE_CONTROL_NAME} (depth-matched): reactivity vs known structure",
         shell:
             """
-            python3 workflow/scripts/qc_plots/plot_p4p6_roc.py \
-                --inputs {input.react} --labels {params.labels} --xrna {input.xrna} --trim3 {params.trim3} \
-                --title "p4p6 (depth-matched): reactivity vs known structure" \
+            python3 workflow/scripts/qc_plots/plot_positive_control_roc.py \
+                --inputs {input.react} --labels {params.labels} --structure {input.structure} {params.pc} \
+                --trim3 {params.trim3} --title "{params.title}" \
                 --plot {output.plot} --auc-csv {output.auc} >{log} 2>&1
+            """
+
+if POSITIVE_CONTROL_XRNA:
+
+    rule plot_depth_matched_positive_control_structure_all_samples:
+        """Depth-matched positive-control reactivity on its XRNA structure drawing, every ID side by side."""
+        input:
+            react=expand(f"{DEPTH_MATCH_DIR}/{{id}}/reactivity.csv", id=IDS),
+            xrna=POSITIVE_CONTROL_XRNA,
+            fasta=config["positive_control_fasta"],
+        output:
+            f"{DEPTH_MATCH_QC}/positive_control_structure_all_samples.png",
+        log:
+            "logs/plot_depth_matched_positive_control_structure_all_samples.log",
+        conda:
+            "../envs/plotnine.yaml"
+        params:
+            labels=IDS,
+            pc=PC_ARGS,
+        shell:
+            """
+            python3 workflow/scripts/qc_plots/plot_positive_control_structure.py \
+                --inputs {input.react} --labels {params.labels} --xrna {input.xrna} {params.pc} \
+                --output {output} >{log} 2>&1
             """

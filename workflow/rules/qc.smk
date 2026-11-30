@@ -152,8 +152,8 @@ rule aggregate_alignment_stats:
 
 
 # ---------------------------------------------------------------------------
-# Positive-control alignment-% QC (any positive control, not just p4p6 --
-# see workflow/rules/positive_control.smk for the p4p6-only structure plot)
+# Positive-control alignment-% QC (any positive control; the ROC and structure plots, which need a
+# known structure, are in workflow/rules/positive_control.smk)
 # ---------------------------------------------------------------------------
 
 if config.get("positive_control_fasta"):

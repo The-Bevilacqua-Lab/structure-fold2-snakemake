@@ -66,7 +66,7 @@ if GENOTYPE_MODE:
 if BIAS_CORRECTION:
     include: "workflow/rules/bias_correction.smk"
 
-if POSITIVE_CONTROL_IS_P4P6:
+if POSITIVE_CONTROL_STRUCTURE:
     include: "workflow/rules/positive_control.smk"
 
 if DEPTH_MATCHING:
