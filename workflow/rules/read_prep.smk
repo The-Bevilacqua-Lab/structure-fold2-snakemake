@@ -3,7 +3,7 @@
 #
 # Each sequencing run of a sample is trimmed and aligned on its own ({run} wildcard);
 # combine_sam_from_multiple_runs (alignment.smk) then merges the runs into one SAM per sample.
-# The trimmers read the samplesheet's FASTQ (plain or gzipped) directly.
+# The trimmers read the samplesheet's FASTQ (plain or gzipped) directly. 
 ############################################################################
 
 if TRIMMER == "fastp":

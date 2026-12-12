@@ -3,6 +3,7 @@
 ############################################################################
 
 import os
+import sys
 
 
 def _flag(value, default=False):
@@ -82,15 +83,20 @@ if MAX_MISMATCH < 0:
 BIAS_CORRECTION = _flag(config.get("3_prime_bias_correction"), False)
 BIAS_REFERENCE = config.get("3_prime_bias_reference", "pooled")
 BIAS_N_TRANSCRIPTS = int(config.get("3_prime_bias_n_transcripts", 2500))
-# Training set: "top_n" (top 3_prime_bias_n_transcripts) or "all_covered"
-# (every protein-coding transcript with coverage >= 3_prime_bias_min_coverage
-# in every ID's +DMS).
+# Training candidates: the transcriptome's transcripts (not spike-ins or extra RNAs), or the
+# 3_prime_bias_transcripts list (one ID per line); with 3_prime_bias_coding_only, only those with a
+# CDS in the reference GFF (gff, or each genotype's). The training set is then picked from them:
+# "top_n" (top 3_prime_bias_n_transcripts by coverage) or "all_covered" (every candidate with
+# coverage >= 3_prime_bias_min_coverage in every ID's +DMS).
 BIAS_TRAINING = config.get("3_prime_bias_training", "top_n")
 BIAS_MIN_COVERAGE = float(config.get("3_prime_bias_min_coverage", 1))
-BIAS_BINS = int(config.get("3_prime_bias_bins", 50))
-BIAS_ANNOTATION = config.get(
-    "3_prime_bias_annotation", config.get("annotation_gtf", config.get("gff"))
-)
+BIAS_BINS = 50   # relative-position bins in the QC metagene plots
+BIAS_TRANSCRIPTS = config.get("3_prime_bias_transcripts") or None
+BIAS_CODING_ONLY = _flag(config.get("3_prime_bias_coding_only"), True)
+for _old in ("3_prime_bias_annotation", "3_prime_bias_bins"):
+    if _old in config:
+        raise ValueError(f"{_old} was removed: the bias training uses the reference GFF (gff) "
+                         "with 3_prime_bias_coding_only, and the plots always use 50 bins")
 BIAS_TMP = f"{TMP}/bias_correction"
 if BIAS_CORRECTION:
     if BIAS_REFERENCE not in ("pooled", "independent"):
@@ -103,21 +109,24 @@ if BIAS_CORRECTION:
             "config['3_prime_bias_training'] must be 'top_n' or 'all_covered', "
             f"got {BIAS_TRAINING!r}"
         )
-    if not BIAS_ANNOTATION and not config.get("genotypes"):   # genotype mode: each genotype's own annotation
+    if BIAS_CODING_ONLY and TRANSCRIPT_SOURCE != "gffread" and not config.get("genotypes"):
         raise ValueError(
-            "3_prime_bias_correction needs a GTF/GFF3 to find protein-coding "
-            "transcripts: set 3_prime_bias_annotation (or annotation_gtf/gff)."
+            "3_prime_bias_coding_only needs the reference GFF (transcript_source: gffread) to find CDSs. "
+            "With a transcriptome FASTA set 3_prime_bias_coding_only: false, and optionally give "
+            "3_prime_bias_transcripts (a list of training candidate IDs)."
         )
 
-# How each channel's ln(RT-stops + 1) is scaled before the -DMS subtraction (config.yaml's
-# reactivity_normalization comment): "all" = mean over all positions (StructureFold2), "gu" = mean
-# over the G/U positions. Used by the standard, raw and heat-corrected reactivity
-# (rtsc_to_react.py -gu_norm) and, unless depth_matching_normalization overrides it, depth matching.
-REACTIVITY_NORMALIZATION = str(config.get("reactivity_normalization", "all"))
-if REACTIVITY_NORMALIZATION not in ("all", "gu"):
-    raise ValueError("reactivity_normalization must be 'all' or 'gu'")
-REACTIVITY_MIN_GU = int(config.get("reactivity_min_gu", 20))
-REACTIVITY_NORM_ARGS = f"-gu_norm -min_gu {REACTIVITY_MIN_GU}" if REACTIVITY_NORMALIZATION == "gu" else ""
+# G/U normalization (config.yaml's gu_normalization comment): each channel's ln(RT-stops + 1) is
+# scaled by its mean over the G/U positions instead of over all positions (StructureFold2) before
+# the -DMS subtraction. Applies to every reactivity: standard, raw, heat-corrected, depth-matched.
+for _old in ("reactivity_normalization", "reactivity_min_gu", "depth_matching_normalization", "depth_matching_min_gu"):
+    if _old in config:
+        raise ValueError(f"{_old} was replaced by gu_normalization: true/false and gu_normalization_min_gu")
+GU_NORMALIZATION = _flag(config.get("gu_normalization"), False)
+GU_NORMALIZATION_MIN_GU = int(config.get("gu_normalization_min_gu", 20))
+REACTIVITY_NORM_ARGS = f"-gu_norm -min_gu {GU_NORMALIZATION_MIN_GU}" if GU_NORMALIZATION else ""
+DEPTH_MATCHING_NORM_ARGS = (f"--normalization gu --min-gu {GU_NORMALIZATION_MIN_GU}" if GU_NORMALIZATION
+                            else "--normalization all")
 
 # Optional depth-matched reactivity (workflow/rules/depth_matching.smk) -- see
 # config.yaml's depth_matching comment.
@@ -126,10 +135,6 @@ DEPTH_MATCHING_DRAWS = int(config.get("depth_matching_draws", 100))
 DEPTH_MATCHING_MATCH_MINUS = _flag(config.get("depth_matching_match_minus"), True)
 DEPTH_MATCHING_ROC_TRIM3 = int(config.get("depth_matching_roc_trim3", 50))
 DEPTH_MATCHING_SHARDS = int(config.get("depth_matching_shards", 1))
-DEPTH_MATCHING_NORMALIZATION = str(config.get("depth_matching_normalization", REACTIVITY_NORMALIZATION))
-if DEPTH_MATCHING_NORMALIZATION not in ("all", "gu"):
-    raise ValueError("depth_matching_normalization must be 'all' or 'gu'")
-DEPTH_MATCHING_MIN_GU = int(config.get("depth_matching_min_gu", REACTIVITY_MIN_GU))
 if DEPTH_MATCHING_SHARDS < 1:
     raise ValueError("depth_matching_shards must be >= 1")
 
@@ -146,45 +151,37 @@ TRANSCRIPTOME = f"{TMP}/resources/transcriptome.fa"
 TRANSCRIPTOME_UPPER = f"{TMP}/resources/transcriptome_upper.fa"
 
 # ---------------------------------------------------------------------------
-# Optional extra RNA sets appended to the transcriptome before mapping (shared by both genotypes
-# in genotype mode): rRNAs, other ncRNAs (tRNA/snoRNA/...) and lncRNAs. Each comes from a FASTA (<kind>_fasta)
-# or from a GFF3/GTF annotation (<kind>_gff or <kind>_gtf, either key takes either format) whose
-# transcripts gffread extracts from <kind>_genome (default: genome). With an annotation,
-# <kind>_noncoding_only (default true) keeps only transcripts without a CDS (gffread --nc), so a
-# full annotation can be given. Their reads count as rRNA / ncRNA / lncRNA in the read-composition QC
-# (rRNAs inside the ncRNA set are labelled rRNA when its annotation says so).
+# Optional ncRNA set appended to the transcriptome before mapping (shared by both genotypes in
+# genotype mode), so reads from rRNA/tRNA/snoRNA/lncRNA/... map there and not to similar mRNA:
+# ncrna_fasta, or ncrna_gff (GFF3 or GTF) whose non-coding transcripts (no CDS, gffread --nc) are
+# extracted from genome, so a full annotation works.
 # ---------------------------------------------------------------------------
-# order = order appended to the transcriptome (a duplicated ID keeps its first copy)
-EXTRA_RNA_CATEGORY = {"rrna": "rRNA", "ncrna": "ncRNA", "lncrna": "lncRNA"}
-EXTRA_RNA = {}          # kind -> {"fasta": FASTA appended, "source": what the user gave, ...}
+_old_rna_keys = [k for k in config if k in ("ncrna_gtf", "ncrna_genome", "ncrna_noncoding_only")
+                 or k.startswith(("rrna_", "lncrna_"))]
+if _old_rna_keys:
+    raise ValueError(
+        f"{_old_rna_keys}: the rRNA/ncRNA/lncRNA sets were merged into one ncRNA set. Use ncrna_fasta "
+        "or ncrna_gff (GFF3 or GTF, sequences from genome); put rRNA/lncRNA sequences in it, and give "
+        "each transcript's biotype in transcript_annotations.")
+NCRNA_FASTA = config.get("ncrna_fasta") or None
+NCRNA_GFF = config.get("ncrna_gff") or None
+if NCRNA_FASTA and NCRNA_GFF:
+    raise ValueError("give ncrna_fasta or ncrna_gff, not both")
+if NCRNA_GFF and not config.get("genome"):
+    raise ValueError("ncrna_gff needs genome (the FASTA its sequences are extracted from)")
+# FASTA appended to the transcriptome (gffread output when given as an annotation)
+NCRNA_SET = NCRNA_FASTA or (f"{TMP}/resources/ncrna_gffread.fa" if NCRNA_GFF else None)
+NCRNA_SOURCE = NCRNA_FASTA or (f"{NCRNA_GFF} (gffread from {config.get('genome')})" if NCRNA_GFF else None)
 
-# Read-composition pie (report.smk): a read whose forward-strand alignments hit several types goes
-# to the first of these; reads hitting none of them are "other". Default rRNA > mRNA > lncRNA.
-READ_COMPOSITION_PRIORITY = config.get("read_composition_priority") or ["rRNA", "mRNA", "lncRNA"]
-if isinstance(READ_COMPOSITION_PRIORITY, str):
-    READ_COMPOSITION_PRIORITY = READ_COMPOSITION_PRIORITY.replace(",", " ").split()
-for _kind in EXTRA_RNA_CATEGORY:
-    _fa = config.get(f"{_kind}_fasta")
-    _ann = [k for k in (f"{_kind}_gff", f"{_kind}_gtf") if config.get(k)]
-    if _fa and _ann:
-        raise ValueError(f"give {_kind}_fasta or {_ann[0]}, not both")
-    if len(_ann) > 1:
-        raise ValueError(f"give one of {_kind}_gff / {_kind}_gtf, not both")
-    if _fa:
-        EXTRA_RNA[_kind] = {"fasta": _fa, "source": _fa}
-    elif _ann:
-        _genome = config.get(f"{_kind}_genome") or config.get("genome")
-        if not _genome:
-            raise ValueError(
-                f"{_ann[0]} needs a genome FASTA to extract sequences from: set {_kind}_genome "
-                "(or genome)")
-        EXTRA_RNA[_kind] = {
-            "fasta": f"{TMP}/resources/{_kind}_gffread.fa",
-            "annotation": config[_ann[0]],
-            "genome": _genome,
-            "noncoding_only": _flag(config.get(f"{_kind}_noncoding_only"), True),
-            "source": f"{config[_ann[0]]} (gffread from {_genome})",
-        }
+# Read composition (report.smk): transcript_annotations = a table with a header line, transcript ID
+# then biotype (tab- or comma-separated). Reads are tallied per biotype; transcripts not listed
+# are "unannotated" (the positive control: "positive_control").
+if config.get("read_composition_priority"):
+    raise ValueError("read_composition_priority was removed: give each transcript's biotype in "
+                     "transcript_annotations instead (reads are tallied per biotype)")
+TRANSCRIPT_ANNOTATIONS = config.get("transcript_annotations") or None
+if TRANSCRIPT_ANNOTATIONS and not os.path.exists(TRANSCRIPT_ANNOTATIONS):
+    raise ValueError(f"transcript_annotations: file not found: {TRANSCRIPT_ANNOTATIONS}")
 
 # ---------------------------------------------------------------------------
 # Optional: estimate per-transcript relative abundance (RPKM and/or TPM)
@@ -204,13 +201,45 @@ if _invalid_abundance_modes:
     )
 
 
-# The p4p6 structure plot rules depend on a hand-annotated coordinate map
-# specific to that one construct (see workflow/rules/positive_control.smk) --
-# only wired in when the positive control actually is p4p6. Any other
-# positive control still gets the generic alignment-% QC from qc.smk.
-POSITIVE_CONTROL_IS_P4P6 = config.get("positive_control_name") == "p4p6"
-# p4p6 ROC (plot_p4p6_roc): leave out the last N (3') positions. Default 50.
-P4P6_ROC_TRIM3 = int(config.get("p4p6_roc_trim3", 50))
+# Positive control (workflow/rules/positive_control.smk). Any positive_control_fasta gets the
+# alignment-% QC (qc.smk). A known structure adds the ROC: positive_control_structure (dot-bracket,
+# .ct or .xrna), falling back to positive_control_xrna. An XRNA drawing (positive_control_xrna) also
+# adds the reactivity-on-structure plots. positive_control_offset = construct position minus
+# structure number (p4p6: 2); left unset, the scripts find it by lining up the two sequences.
+POSITIVE_CONTROL_NAME = config.get("positive_control_name", "")
+POSITIVE_CONTROL_XRNA = config.get("positive_control_xrna") or None
+POSITIVE_CONTROL_STRUCTURE = config.get("positive_control_structure") or POSITIVE_CONTROL_XRNA
+POSITIVE_CONTROL_OFFSET = config.get("positive_control_offset")
+# ROC: leave out the last N (3') positions. Default 50 (p4p6_roc_trim3 is the old key).
+POSITIVE_CONTROL_ROC_TRIM3 = int(config.get("positive_control_roc_trim3", config.get("p4p6_roc_trim3", 50)))
+# ROC: pair types whose A/C count as positives (reactive), e.g. [AG] for sheared A-G pairs whose A N1
+# is exposed. Default none: positives are unpaired A/C only. Checked by plot_positive_control_roc.py.
+POSITIVE_CONTROL_REACTIVE_PAIRS = config.get("positive_control_roc_reactive_pairs") or []
+if isinstance(POSITIVE_CONTROL_REACTIVE_PAIRS, str):
+    POSITIVE_CONTROL_REACTIVE_PAIRS = POSITIVE_CONTROL_REACTIVE_PAIRS.replace(",", " ").split()
+POSITIVE_CONTROL_REACTIVE_PAIRS = [str(p) for p in POSITIVE_CONTROL_REACTIVE_PAIRS]
+if POSITIVE_CONTROL_STRUCTURE:
+    if not config.get("positive_control_fasta"):
+        raise ValueError("positive_control_structure / positive_control_xrna need positive_control_fasta")
+    if not POSITIVE_CONTROL_NAME:
+        raise ValueError("positive_control_structure / positive_control_xrna need positive_control_name "
+                         "(the FASTA ID of the positive control)")
+    for _key, _path in [("positive_control_structure", POSITIVE_CONTROL_STRUCTURE),
+                        ("positive_control_xrna", POSITIVE_CONTROL_XRNA)]:
+        if _path and not os.path.exists(_path):
+            raise ValueError(f"{_key}: file not found: {_path}")
+    if POSITIVE_CONTROL_XRNA and not str(POSITIVE_CONTROL_XRNA).lower().endswith(".xrna"):
+        raise ValueError(f"positive_control_xrna must be an XRNA (.xrna) file, got {POSITIVE_CONTROL_XRNA}")
+    if POSITIVE_CONTROL_OFFSET is not None:
+        POSITIVE_CONTROL_OFFSET = int(POSITIVE_CONTROL_OFFSET)
+elif POSITIVE_CONTROL_NAME == "p4p6":
+    # the name "p4p6" used to switch these plots on by itself
+    print("NOTE: positive control p4p6 has no structure file, so no ROC or structure plots. Add\n"
+          "  positive_control_xrna: resources/p4p6/p4p6.xrna\nto the config to get them.", file=sys.stderr)
+# --offset for the plot scripts ("" = detect from the sequences)
+POSITIVE_CONTROL_OFFSET_ARG = "" if POSITIVE_CONTROL_OFFSET is None else f"--offset {POSITIVE_CONTROL_OFFSET}"
+POSITIVE_CONTROL_REACTIVE_ARG = (f"--reactive-pairs {' '.join(POSITIVE_CONTROL_REACTIVE_PAIRS)}"
+                                 if POSITIVE_CONTROL_REACTIVE_PAIRS else "")
 
 # ---------------------------------------------------------------------------
 # Optional: two genotypes (species, or individuals of one species), each with its own genome and

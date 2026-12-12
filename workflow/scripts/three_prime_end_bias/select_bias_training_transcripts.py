@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Pick the training set for the 3' bias model, shared by every reactivity ID.
-Each protein-coding transcript is scored by its LOWEST +DMS RT-stop coverage
+Each candidate transcript (--candidates) is scored by its LOWEST +DMS RT-stop coverage
 across the given +DMS .rtsc files (one per ID), then (--mode):
 
   top_n        the top --n transcripts by that lowest coverage (default), so
@@ -12,7 +12,6 @@ across the given +DMS .rtsc files (one per ID), then (--mode):
 Coverage is computed exactly as StructureFold's rtsc_coverage.py (and so
 coverage.csv) does it: RT-stops on A/C bases divided by the number of A/C
 bases, with .rtsc index i+1 paired with base i (the last base has no stop).
-Only transcripts in --protein-coding are considered.
 
 With --groups (one per label; genotype mode), a transcript named "<group><sep><id>" is scored
 only over the labels of its own group, and top_n keeps the top --n of each group.
@@ -73,7 +72,7 @@ def main():
     parser.add_argument("--rtsc", nargs="+", required=True, help="+DMS .rtsc, one per ID")
     parser.add_argument("--labels", nargs="+", required=True, help="One label per --rtsc")
     parser.add_argument("--fasta", required=True, help="Transcriptome FASTA (uppercase)")
-    parser.add_argument("--protein-coding", required=True, help="Protein-coding transcript IDs, one per line")
+    parser.add_argument("--candidates", required=True, help="Candidate transcript IDs, one per line")
     parser.add_argument("--mode", choices=["top_n", "all_covered"], default="top_n",
                         help="top_n: top --n by lowest coverage; all_covered: every transcript "
                              "with coverage >= --min-coverage in every .rtsc")
@@ -90,7 +89,7 @@ def main():
     if args.mode == "top_n" and (args.n is None or args.n < 1):
         parser.error("--mode top_n needs --n >= 1")
 
-    with open(args.protein_coding) as f:
+    with open(args.candidates) as f:
         pc = {line.strip() for line in f if line.strip()}
     seqs = read_fasta(args.fasta, pc)
 
@@ -125,12 +124,12 @@ def main():
         top = [r for r in rows if r[2] >= args.min_coverage]
     if not top:
         need = "> 0" if args.mode == "top_n" else f">= {args.min_coverage:g}"
-        sys.exit(f"No protein-coding transcript has +DMS RT-stop coverage {need} in every ID -- nothing to train on")
+        sys.exit(f"No candidate transcript has +DMS RT-stop coverage {need} in every ID -- nothing to train on")
     not_pc = [name for name, *_ in top if name not in pc]
     if not_pc:
-        sys.exit(f"BUG: {len(not_pc)} selected transcripts are not protein-coding, e.g. {not_pc[:5]}")
+        sys.exit(f"BUG: {len(not_pc)} selected transcripts are not candidates, e.g. {not_pc[:5]}")
     if args.mode == "top_n" and not args.groups and len(top) < args.n:
-        print(f"WARNING: only {len(top):,} protein-coding transcripts are covered in every ID (asked for {args.n:,})")
+        print(f"WARNING: only {len(top):,} candidate transcripts are covered in every ID (asked for {args.n:,})")
 
     with open(args.output, "w") as out, open(args.bed, "w") as bed:
         out.write("\t".join(["transcript", "length", "min_coverage"] + [f"coverage_{l}" for l in args.labels]) + "\n")
@@ -138,7 +137,7 @@ def main():
             out.write("\t".join([name, str(length), f"{low:.6g}"] + ["NA" if c is None else f"{c:.6g}" for c in covs]) + "\n")
             bed.write(f"{name}\t0\t{length}\n")
     rule_txt = f"top {args.n:,}" if args.mode == "top_n" else f"all with coverage >= {args.min_coverage:g}"
-    print(f"Selected {len(top):,} ({rule_txt}) of {len(rows):,} protein-coding transcripts covered in all of "
+    print(f"Selected {len(top):,} ({rule_txt}) of {len(rows):,} candidate transcripts covered in all of "
           f"{', '.join(args.labels)}; lowest selected min-coverage = {top[-1][2]:.4g}")
 
 

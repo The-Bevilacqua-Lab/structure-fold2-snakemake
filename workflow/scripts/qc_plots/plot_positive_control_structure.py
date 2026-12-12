@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """
-Plot p4p6 positive-control DMS reactivity onto the Tetrahymena P4-P6 domain secondary structure.
+Plot positive-control DMS reactivity onto its secondary-structure drawing.
 
-Structure and drawing coordinates come from an XRNA file (resources/p4p6/p4p6.xrna). Reactivity
-position p of the p4p6 transcript maps to XRNA nucleotide p - --offset (the construct carries 2
-extra 5' nucleotides the drawing doesn't). One panel per --inputs file, labelled by --labels.
+Structure and drawing coordinates come from an XRNA file (e.g. resources/p4p6/p4p6.xrna for the
+Tetrahymena P4-P6 domain). Construct position p (reactivity.csv) is drawn at XRNA nucleotide
+p - --offset (p4p6: 2, the construct carries 2 extra 5' nucleotides the drawing doesn't). Without
+--offset, the offset is found by lining the XRNA sequence up with the --transcript record of --fasta;
+either way the script stops if the two sequences disagree (< --min-identity). One panel per --inputs
+file, labelled by --labels.
 
 Drawing style: each residue is a filled circle (no outline) coloured by reactivity bin -- black
 (low), gold (medium), brick red (high), grey (no reactivity: G/U, NA) -- with its letter in white on
@@ -18,7 +21,6 @@ at any figure size, which plotnine can't do.
 
 import argparse
 import os
-import re
 import sys
 
 import matplotlib
@@ -32,6 +34,7 @@ from matplotlib.patches import Circle, Rectangle  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # workflow/scripts
 import plot_style  # noqa: E402  Arial in every figure
+import structure_io  # noqa: E402
 
 
 BIN_COLORS = ["#000000", "#f6cc4e", "#8a2a24"]   # low / medium / high reactivity
@@ -40,26 +43,12 @@ LINE_COLOR = "#222222"                           # backbone and base-pair symbol
 NUMBER_COLOR = "#555555"
 LETTER_LUMINANCE_CUTOFF = 0.2   # white letters on fills darker than this (black, red), dark on lighter
 RADIUS = 0.47                   # circle radius, in units of the median backbone step
-INCHES_PER_UNIT = 0.026         # drawing scale: inches per XRNA coordinate unit
+INCHES_PER_STEP = 0.208         # drawing scale: inches per backbone step (median neighbour distance)
 NUMBER_EVERY = 10
 LEGEND_TOP_LABEL = ">1.0"       # label above the top (high) segment of the colour bar
 
 
 # ----------------------------------------------------------------------------- input
-def read_xrna(path):
-    """Sequence, x/y coordinates and base pairs (1-based (i, j), i < j) from an XRNA file."""
-    text = open(path).read()
-    block = text.split("DataType='NucChar.XPos.YPos'>")[1].split("<")[0]
-    rows = [line.split() for line in block.strip().splitlines() if line.strip()]
-    seq = "".join(r[0].upper().replace("T", "U") for r in rows)
-    xy = np.array([[float(r[1]), float(r[2])] for r in rows])
-    pairs = []
-    for a, n, b in re.findall(r"<BasePairs nucID='(\d+)' length='(\d+)' bpNucID='(\d+)'", text):
-        a, n, b = int(a), int(n), int(b)
-        pairs += [(a + k, b - k) for k in range(n)]
-    return seq, xy, pairs
-
-
 def reactivity_for(csv, transcript, sequence, offset):
     """Reactivity per XRNA nucleotide (NaN where missing)."""
     df = pd.read_csv(csv)
@@ -69,10 +58,6 @@ def reactivity_for(csv, transcript, sequence, offset):
         sys.exit(f"{csv}: no rows for transcript {transcript!r}")
     df = df.assign(nt=df["position"] - offset)
     df = df[(df["nt"] >= 1) & (df["nt"] <= len(sequence))].set_index("nt")
-    mismatched = [i for i in df.index if df.at[i, "base"].upper().replace("T", "U") != sequence[i - 1]]
-    if len(mismatched) > 2:
-        print(f"WARNING: {csv}: {len(mismatched)} bases differ from the XRNA sequence "
-              f"(XRNA positions {mismatched[:10]}) -- check --offset")
     return pd.to_numeric(df["reactivity"], errors="coerce").reindex(range(1, len(sequence) + 1)).to_numpy()
 
 
@@ -204,10 +189,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--inputs", nargs="+", required=True, help="reactivity.csv (transcript,position,base,reactivity)")
     parser.add_argument("--labels", nargs="+", required=True, help="One panel label per --inputs")
-    parser.add_argument("--xrna", required=True, help="P4-P6 XRNA structure drawing")
-    parser.add_argument("--transcript", default="p4p6", help="[default = p4p6] Transcript name in reactivity.csv")
-    parser.add_argument("--offset", type=int, default=2,
-                        help="[default = 2] reactivity position minus XRNA nucleotide number")
+    parser.add_argument("--xrna", required=True, help="XRNA structure drawing")
+    parser.add_argument("--fasta", required=True, help="FASTA holding the positive-control sequence")
+    parser.add_argument("--transcript", required=True,
+                        help="Positive-control name (FASTA ID, reactivity.csv transcript)")
+    parser.add_argument("--offset", type=int, default=None,
+                        help="Construct position minus XRNA nucleotide number [default: found from the sequences]")
+    parser.add_argument("--min-identity", type=float, default=0.9,
+                        help="[default = 0.9] stop when fewer bases than this match at the offset")
     parser.add_argument("--thresholds", default="0.3,0.7",
                         help="[default = 0.3,0.7] low/medium/high reactivity bin edges (black/gold/red)")
     parser.add_argument("--output", required=True)
@@ -218,13 +207,16 @@ def main():
     if len(thresholds) != 2:
         parser.error("--thresholds needs exactly two values")
 
-    seq, xy, pairs = read_xrna(args.xrna)
+    seq, xy, pairs = structure_io.read_xrna(args.xrna)
+    construct = structure_io.read_fasta_record(args.fasta, args.transcript)
+    offset = structure_io.align(construct, seq, args.offset, args.min_identity, label=args.xrna)
     step = np.median(np.hypot(*np.diff(xy, axis=0).T))
+    inches_per_unit = INCHES_PER_STEP / step
     r = RADIUS * step
     pad = r * 5                                            # room for circles and numbers
     (x0, y0), (x1, y1) = xy.min(axis=0) - pad, xy.max(axis=0) + pad
-    w_in, h_in = (x1 - x0) * INCHES_PER_UNIT, (y1 - y0) * INCHES_PER_UNIT
-    pt_per_unit = INCHES_PER_UNIT * 72
+    w_in, h_in = (x1 - x0) * inches_per_unit, (y1 - y0) * inches_per_unit
+    pt_per_unit = inches_per_unit * 72
 
     cols = min(len(args.inputs), 3)
     rows = int(np.ceil(len(args.inputs) / cols))
@@ -233,15 +225,15 @@ def main():
     fig_h = rows * (h_in + title_h) + gap
     fig = plt.figure(figsize=(fig_w, fig_h))
     for idx, (csv, label) in enumerate(zip(args.inputs, args.labels)):
-        values = reactivity_for(csv, args.transcript, seq, args.offset)
-        print(f"{label}: {int(np.isfinite(values).sum())} of {len(seq)} P4-P6 nucleotides have a reactivity")
+        values = reactivity_for(csv, args.transcript, seq, offset)
+        print(f"{label}: {int(np.isfinite(values).sum())} of {len(seq)} structure nucleotides have a reactivity")
         rr, cc = divmod(idx, cols)
         left = (gap + cc * (w_in + gap)) / fig_w
         bottom = (fig_h - (rr + 1) * (h_in + title_h)) / fig_h
         ax = fig.add_axes([left, bottom, w_in / fig_w, h_in / fig_h])
         ax.set_xlim(x0, x1)
         ax.set_ylim(y0, y1)
-        draw_panel(ax, seq, xy, pairs, fill_colors(values, thresholds), r, pt_per_unit, label, args.offset)
+        draw_panel(ax, seq, xy, pairs, fill_colors(values, thresholds), r, pt_per_unit, label, offset)
 
     legend_h = 3.4                                         # inches, centred on the right
     legend_ax = fig.add_axes([(fig_w - legend_w) / fig_w, (fig_h - legend_h) / 2 / fig_h,

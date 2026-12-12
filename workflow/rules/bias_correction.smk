@@ -11,27 +11,33 @@ BIAS_TRAINING_TSV = f"{config['output_dir']}/qc/3prime_bias_correction/training_
 # genotype mode: per-genotype lists, genotypes.smk
 if not GENOTYPE_MODE:
 
-    rule bias_protein_coding_transcripts:
-        """Protein-coding transcripts (from the annotation) present in the transcriptome."""
+    rule bias_training_candidates:
+        """Transcripts the training set is picked from: the transcriptome (no spike-ins/extra RNAs),
+        only the 3_prime_bias_transcripts list when set, only those with a CDS in the GFF when
+        3_prime_bias_coding_only."""
         input:
-            annotation=BIAS_ANNOTATION,
-            fasta=TRANSCRIPTOME_UPPER,
+            fasta=_source_transcriptome,
+            ids=BIAS_TRANSCRIPTS or [],
+            gff=config["gff"] if BIAS_CODING_ONLY else [],
         output:
-            f"{BIAS_TMP}/protein_coding_transcripts.txt",
+            f"{BIAS_TMP}/training_candidates.txt",
         log:
-            "logs/bias_protein_coding_transcripts.log",
+            "logs/bias_training_candidates.log",
         conda:
             "../envs/metagene.yaml"
+        params:
+            ids=f"--ids {BIAS_TRANSCRIPTS}" if BIAS_TRANSCRIPTS else "",
+            cds=f"--cds {config.get('gff')}" if BIAS_CODING_ONLY else "",
         shell:
             """
-            python3 workflow/scripts/three_prime_end_bias/list_protein_coding_transcripts.py \
-                --annotation {input.annotation} --fasta {input.fasta} --output {output} >{log} 2>&1
+            python3 workflow/scripts/three_prime_end_bias/list_bias_candidates.py \
+                --fasta {input.fasta} {params.ids} {params.cds} --output {output} >{log} 2>&1
             """
 
 
 rule bias_training_transcripts:
     """
-    One training set shared by every ID, from each protein-coding transcript's
+    One training set shared by every ID, from each candidate transcript's
     lowest +DMS RT-stop coverage across all IDs: the top-N
     (3_prime_bias_training: top_n) or every transcript at or above
     3_prime_bias_min_coverage in all IDs (all_covered).
@@ -39,7 +45,7 @@ rule bias_training_transcripts:
     input:
         rtsc=[get_raw_plus_rtsc(id_) for id_ in IDS],
         fasta=TRANSCRIPTOME_UPPER,
-        protein_coding=f"{BIAS_TMP}/protein_coding_transcripts.txt",
+        candidates=f"{BIAS_TMP}/training_candidates.txt",
     output:
         tsv=BIAS_TRAINING_TSV,
         bed=f"{BIAS_TMP}/training_transcripts.bed",
@@ -61,7 +67,7 @@ rule bias_training_transcripts:
         mkdir -p $(dirname {output.tsv}) $(dirname {output.bed}) \
             && python3 workflow/scripts/three_prime_end_bias/select_bias_training_transcripts.py \
                 --rtsc {input.rtsc} --labels {params.labels} --fasta {input.fasta} \
-                --protein-coding {input.protein_coding} {params.selection} {params.groups} \
+                --candidates {input.candidates} {params.selection} {params.groups} \
                 --output {output.tsv} --bed {output.bed} >{log} 2>&1
         """
 

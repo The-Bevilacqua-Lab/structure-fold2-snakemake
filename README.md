@@ -23,9 +23,7 @@ conda activate structure-fold2-snakemake
 ```
 
 Snakemake installs every other tool (Bowtie2, cutadapt, samtools, Python packages …) into
-per-rule conda environments on the first run. Those are listed in `workflow/envs/`. That first
-run needs internet access and a few GB of disk; use `--conda-prefix` to keep the environments
-somewhere shared and reuse them between projects.
+per-rule conda environments on the first run.
 
 ## 2. Prepare the inputs
 
@@ -60,11 +58,13 @@ Optional additions to the reference:
 
 | Key | Purpose |
 |---|---|
-| `positive_control_fasta` + `positive_control_name` | A spike-in of known structure, e.g. `resources/p4p6/p4p6.fa` with name `p4p6`. The name `p4p6` turns on the P4-P6 structure plots and ROC. |
-| `ncrna_fasta`, or `ncrna_gff`/`ncrna_gtf` (+ `ncrna_genome`, default `genome`) | rRNA/tRNA/other ncRNA sequences, so those reads align to the right place and not to similar mRNA sequence. Strongly recommended if the transcriptome is coding-only. From an annotation, gffread extracts only the transcripts without a CDS (`ncrna_noncoding_only: false` keeps all), so a full annotation works. |
-| `lncrna_fasta`, or `lncrna_gff`/`lncrna_gtf` (+ `lncrna_genome`) | lncRNA sequences, same options as the ncRNA set; their reads are their own `lncRNA` type in the read-composition QC. IDs already in the transcriptome or ncRNA set aren't added twice. |
-| `rrna_fasta`, or `rrna_gff`/`rrna_gtf` (+ `rrna_genome`) | rRNA sequences, same options; their reads count as `rRNA`. Not needed when the ncRNA annotation marks its rRNAs (Ensembl `transcript_biotype "rRNA"`, RAP-DB feature type `rRNA`): those are labelled rRNA automatically. |
-| `read_composition_priority` | Order used for the read-composition pie (`qc/read_composition_pie.png`, mRNA / rRNA / lncRNA / other / unmapped; `qc/read_composition_pie_mapped.png` for mapped reads only): a read hitting several types goes to the first listed. Default `[rRNA, mRNA, lncRNA]`. |
+| `positive_control_fasta` + `positive_control_name` | A spike-in of known structure, e.g. `resources/p4p6/p4p6.fa` with name `p4p6` (the FASTA ID). Adds the share of reads on the control to the QC. |
+| `positive_control_structure` | The control's known structure (dot-bracket, `.ct` or `.xrna`). Adds an ROC and AUC of reactivity against it (`qc/positive_control_roc.png`). The last `positive_control_roc_trim3` nt (default 50) are left out. |
+| `positive_control_xrna` | An XRNA drawing of the structure, e.g. `resources/p4p6/p4p6.xrna`. Adds plots of reactivity on the structure, and is used for the ROC when `positive_control_structure` isn't set. |
+| `positive_control_roc_reactive_pairs` | Pair types whose A/C count as reactive (positives) in the ROC, e.g. `[AG]`: in a sheared A-G pair the A's N1 is exposed to DMS. By default only unpaired A/C are positives. A/C in Watson-Crick pairs are always negatives, and A/C in unlisted non-canonical pairs are left out. |
+| `positive_control_offset` | Construct position minus structure number (P4-P6: 2). Left out, it's found by lining up the two sequences. Either way the run stops if under 90% of bases match. |
+| `ncrna_fasta` or `ncrna_gff` | Non-coding RNAs (rRNA, tRNA, snoRNA, lncRNA, ...) added to the reference, so those reads align there and not to similar mRNA sequence. Strongly recommended if the transcriptome is coding-only. `ncrna_gff` takes a GFF3 or GTF: gffread extracts the transcripts without a CDS from `genome`, so a full annotation works. IDs already in the transcriptome aren't added twice. |
+| `transcript_annotations` | Biotype of each transcript, for the read-composition QC: a table with a header line, transcript ID then biotype, tab- or comma-separated (e.g. `Transcript_ID,Biotype` / `Os01t0100100-01,protein_coding`). Reads are tallied per biotype in `qc/read_composition_by_biotype.tsv` (total, unique and multimapped reads for each sample; a multimapped read is split evenly over its alignments) and drawn as pies (`qc/read_composition_pie.png`, `qc/read_composition_pie_mapped.png`). Transcripts not listed count as `unannotated`; the positive control as `positive_control` unless listed. Per-transcript counts are in `qc/read_composition/`. |
 
 Some features also read an annotation. Its transcript IDs must match the transcriptome headers
 (for 3′ bias correction and the genome check, an Ensembl-style `transcript:` prefix in GFF3 is
@@ -73,9 +73,8 @@ also accepted):
 | Feature | Needs |
 |---|---|
 | CDS/UTR labels per position (`transcript_position_annotations.csv`) | `genome` + `annotation_gtf` |
-| 3′ bias correction | A GTF/GFF3 with `protein_coding` biotypes (`3_prime_bias_annotation`, default `annotation_gtf` then `gff`) |
+| 3′ bias correction | Training transcripts are picked by coverage from the transcriptome. `3_prime_bias_coding_only` (default `true`) keeps only those with a CDS in `gff`, so it needs `transcript_source: gffread`; with a transcriptome FASTA, set it to `false`. Optionally `3_prime_bias_transcripts`: a list of candidate IDs, one per line |
 | Genome check | `genome`; a full annotation with ncRNA genes (`genome_check_annotation`) gives more informative categories |
-| mRNA/ncRNA split in the read-composition QC | Ensembl-style `transcript_biotype:` tags in the transcriptome headers (Ensembl cDNA/ncRNA FASTA have them). Without them every transcript counts as mRNA. |
 
 ### Config
 Copy `config/config.yaml` and set at least `samplesheet`, `output_dir`, `tmp_dir`,
@@ -88,7 +87,7 @@ main choices:
 | `pool_replicates` | Reactivity per replicate (`none`, default) or from pooled libraries (`minus`, `plus`, `both` …) |
 | `trimmer`, `max_mismatch` | Trimming tool; mismatches allowed per alignment (default 3) |
 | `3_prime_bias_correction` | [3′ bias correction](docs/3_prime_end_bias.md) of +DMS stops |
-| `reactivity_normalization` | Scale +DMS and −DMS to their mean over all positions (`all`, StructureFold2, default) or over the G/U positions (`gu`) before the −DMS subtraction ([methods.md §8](docs/methods.md#gu-normalization-reactivity_normalization-gu)) |
+| `gu_normalization` | `true`: scale +DMS and −DMS to their mean over G/U positions, instead of all positions (StructureFold2, default `false`), before the −DMS subtraction; applies to every reactivity output. `gu_normalization_min_gu` (default 20): fewer G/U positions → transcript skipped |
 | `depth_matching` | [Depth-matched](docs/depth_matching.md) reactivity for comparing libraries |
 | `temperature` column | Heat correction between two temperatures |
 | `genotypes` | Two-genotype mode: a genome FASTA + GTF/GFF3 per genotype; transcripts are extracted from each as with `gffread`, and each genotype's reads map to its own transcripts |
@@ -126,8 +125,7 @@ snakemake --sdm conda --cores 8 --configfile config/my_config.yaml
   root, run `snakesee watch` (`q` quits; the pipeline keeps running). If Snakemake runs in a
   SLURM job, `snakesee watch` works in the terminal you submitted from. Without `--logger snakesee` it
   still works, from Snakemake's log, but cluster jobs still in the queue show as running.
-- **Resuming.** After a crash or a cancelled job, rerun the same command with
-  `--rerun-incomplete`. Finished outputs are kept.
+
 - **HPC modules.** Every shell command first runs `module load gcc` (if the `module` command
   exists) and puts the job's conda `lib/` on `LD_LIBRARY_PATH`; see the top of `Snakefile`. On
   machines without modules this does nothing. If your cluster's gcc module conflicts with the

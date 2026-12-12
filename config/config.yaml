@@ -31,6 +31,8 @@ transcriptome: path/to/transcriptome.fa       # transcript_source: file
 trimmer: cutadapt
 # fastp_adapter: GATCGGAAGAGCACACGTCTG
 # fastp_min_length: 20
+
+
 # max_mismatch: 3                             # mismatches/indels allowed per alignment (sam_filter.py)
 # keep_intermediates: false                   # true keeps trimmed FASTQs and SAMs (they are large)
 
@@ -51,11 +53,11 @@ pool_replicates: none
 
 # --- 4. Reactivity ------------------------------------------------------------
 
-# Scaling of each channel's ln(stops + 1) before the -DMS subtraction (docs/methods.md §8):
-#   all - mean over all positions (StructureFold2)
-#   gu  - mean over G/U positions, which DMS leaves unmodified (transcripts with < reactivity_min_gu G/U are skipped)
-# reactivity_normalization: all
-# reactivity_min_gu: 20
+# G/U normalization: scale each channel's ln(stops + 1) by its mean over G/U positions (which DMS leaves
+# unmodified) instead of over all positions (StructureFold2), before the -DMS subtraction. Applies to every
+# reactivity output, depth-matched included. Transcripts with < gu_normalization_min_gu G/U are skipped.
+# gu_normalization: false
+# gu_normalization_min_gu: 20
 
 # Divide +DMS RT stops by a fitted 3' coverage bias, e.g. after poly(A) selection (docs/3_prime_end_bias.md)
 3_prime_bias_correction: false
@@ -63,8 +65,8 @@ pool_replicates: none
 # 3_prime_bias_training: top_n                # top_n, or all_covered (every transcript >= 3_prime_bias_min_coverage in all IDs)
 # 3_prime_bias_n_transcripts: 2500            # top_n: training transcripts
 # 3_prime_bias_min_coverage: 1                # all_covered: coverage threshold
-# 3_prime_bias_annotation: path/to/annotation.gtf   # protein_coding biotypes; default annotation_gtf, then gff
-# 3_prime_bias_bins: 50                       # bins in the QC metagene plots
+# 3_prime_bias_coding_only: true              # candidates: only transcripts with a CDS in gff (needs transcript_source: gffread)
+# 3_prime_bias_transcripts: path/to/ids.txt   # candidates: only these IDs, one per line (e.g. transcriptome FASTA, no GFF)
 
 # Depth-matched reactivity, for comparing libraries of different depth (docs/depth_matching.md)
 # depth_matching: false
@@ -72,8 +74,6 @@ pool_replicates: none
 # depth_matching_match_minus: true            # also thin the -DMS backgrounds to the same depth
 # depth_matching_shards: 1                    # > 1: split into that many one-core cluster jobs (same result)
 # depth_matching_roc_trim3: 50
-# depth_matching_normalization: all           # default: reactivity_normalization
-# depth_matching_min_gu: 20                   # default: reactivity_min_gu
 
 # Heat correction is switched on by a 'temperature' column in the samplesheet (two values), not here.
 # heat_correction_suffix: corrected           # -> {id}/heat_correction/reactivity_corrected.csv
@@ -81,22 +81,25 @@ pool_replicates: none
 
 # --- 5. Extra sequences in the reference --------------------------------------
 
-# A spike-in of known structure. Name = its FASTA ID; "p4p6" adds the P4-P6 structure plots and ROC.
+# A spike-in of known structure. Name = its FASTA ID. A structure file adds the ROC (reactivity vs
+# structure); an XRNA drawing also adds reactivity-on-structure plots (and is used for the ROC if
+# positive_control_structure isn't set). For P4-P6 the bundled XRNA file covers both.
 # positive_control_fasta: resources/p4p6/p4p6.fa
 # positive_control_name: p4p6
-# p4p6_roc_trim3: 50                          # last N (3') positions left out of the ROC
+# positive_control_xrna: resources/p4p6/p4p6.xrna
+# positive_control_structure: path/to/control.dbn   # dot-bracket, .ct or .xrna; for the ROC only
+# positive_control_offset: 2                  # construct position - structure number; default: found from the sequences
+# positive_control_roc_trim3: 50              # last N (3') positions left out of the ROC
+# positive_control_roc_reactive_pairs: [AG]   # A/C in these pair types count as reactive in the ROC; default none
 
-# rRNA / other ncRNA / lncRNA sets, so their reads map there instead of to similar mRNA, and are
-# counted in the read-composition QC. Recommended with a coding-only transcriptome. Each set is a
-# FASTA (<set>_fasta) or an annotation (<set>_gff or <set>_gtf) extracted from <set>_genome
-# (default: genome); from an annotation only non-coding transcripts are kept (<set>_noncoding_only).
+# ncRNA set (rRNA, tRNA, snoRNA, lncRNA, ...) added to the reference, so those reads don't map to
+# similar mRNA. Recommended with a coding-only transcriptome. One of:
 # ncrna_fasta: path/to/ncrna.fa
-# ncrna_gtf: path/to/full_annotation.gtf      # rRNAs in it (biotype rRNA) are labelled rRNA
-# ncrna_genome: path/to/genome.fa
-# ncrna_noncoding_only: true
-# lncrna_fasta: path/to/lncrna.fa
-# rrna_fasta: path/to/rrna.fa
-# read_composition_priority: [rRNA, mRNA, lncRNA]   # pie slice for a read that hits several types
+# ncrna_gff: path/to/annotation.gff3          # GFF3 or GTF; non-coding transcripts extracted from genome
+
+# Read composition by biotype (qc/read_composition_by_biotype.tsv and pies): a table with a header,
+# transcript ID then biotype (tab- or comma-separated). Unlisted transcripts count as unannotated.
+# transcript_annotations: path/to/transcript_annotations.tsv
 
 # --- 6. Extra outputs ---------------------------------------------------------
 

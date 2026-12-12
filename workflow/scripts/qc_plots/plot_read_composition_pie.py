@@ -1,12 +1,12 @@
-"""Pie chart of where each sample's reads go: mRNA, rRNA, lncRNA, other, unmapped
-(plot_read_composition_pie rule, report.smk).
+"""Pie charts of where each sample's reads go, by transcript biotype (plot_read_composition_pie rule,
+report.smk).
 
-Input: read_composition_summary.tsv (pie_<slice> columns: every read entering Bowtie2 in exactly one
-slice, assigned by the priority in config read_composition_priority; see read_composition.awk).
-One pie per sample plus one for all samples pooled. Slices with no reads in any sample are left out.
-Two figures: all reads (png, with an unmapped slice) and mapped reads only (png_mapped, unmapped left
-out; antisense-only reads are mapped and count as other). The TSV has the counts, % of all reads and %
-of mapped reads.
+Input: read_composition_by_biotype.tsv (tally_biotypes.py; biotypes already ordered by reads over all
+samples). One pie per sample plus one for all samples pooled. The MAX_SLICES biotypes with the most
+reads get their own slice (and the same color in every pie); the rest, unannotated transcripts and
+antisense-only reads are "other". Multimapped reads are split evenly over their alignments, so a pie
+adds up to the reads. Two figures: all reads (png, with an unmapped slice) and mapped reads only
+(png_mapped).
 """
 import os
 import sys
@@ -23,24 +23,27 @@ import plot_style  # noqa: E402,F401  Arial in every figure
 sm = snakemake  # noqa: F821  (injected by Snakemake)
 sys.stderr = open(sm.log[0], "w")
 
-SLICES = list(sm.params.slices)                       # priority types, then other, unmapped
-LABEL = {"mRNA": "mRNA", "rRNA": "rRNA", "lncRNA": "lncRNA", "ncRNA": "other ncRNA",
-         "positive_control": "positive control", "other": "other", "unmapped": "unmapped"}
-COLOR = {"mRNA": "#2a6fb0", "rRNA": "#d1495b", "lncRNA": "#b5487a", "ncRNA": "#e08a1e",
-         "positive_control": "#3a9e5c", "other": "#8c8c8c", "unmapped": "#d9d9d9"}
+# categorical hues in fixed order (validated palette); grays for the catch-all slices
+PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2"]
+MAX_SLICES = len(PALETTE)
+FIXED = {"other": "#8c8c8c", "unmapped": "#d9d9d9"}
 
-comp = pd.read_csv(sm.input[0], sep="\t").set_index("sample")
-counts = comp[[f"pie_{s}" for s in SLICES]].rename(columns=lambda c: c[4:])
-counts.loc["All samples"] = counts.sum()
+tab = pd.read_csv(sm.input[0], sep="\t", dtype={"sample": str})
+samples = list(dict.fromkeys(tab["sample"]))
+wide = tab.pivot(index="sample", columns="biotype", values="total_reads").reindex(samples).fillna(0)
+wide.loc["All samples"] = wide.sum()
+order = list(dict.fromkeys(tab["biotype"]))                       # file order = most reads first
+named = [b for b in order if b not in ("unannotated", "antisense_only", "unmapped")
+         and wide.loc["All samples", b] > 0][:MAX_SLICES]
+counts = wide[named].copy()
+counts["other"] = wide.drop(columns=named + ["unmapped"]).sum(axis=1)
+counts["unmapped"] = wide["unmapped"]
 counts = counts.loc[:, counts.sum() > 0]
-mapped = counts.drop(columns="unmapped", errors="ignore")
-pct = 100 * counts.div(counts.sum(axis=1), axis=0)
-pct_m = 100 * mapped.div(mapped.sum(axis=1), axis=0)
-out = pd.concat({"reads": counts, "pct": pct.round(2), "pct_of_mapped": pct_m.round(2)}, axis=1)
-out.columns = [f"{s}_{m}" for m, s in out.columns]
-out.insert(0, "mapped_reads", mapped.sum(axis=1))
-out.insert(0, "total_reads", counts.sum(axis=1))
-out.to_csv(sm.output.tsv, sep="\t")
+COLOR = {b: PALETTE[i] for i, b in enumerate(named)} | FIXED
+
+
+def label(s):
+    return s.replace("_", " ")
 
 
 def pie(counts, what, path):
@@ -50,7 +53,8 @@ def pie(counts, what, path):
     poly, lab = [], []
     panels = list(counts.index)
     for smp in panels:
-        frac = (counts.loc[smp] / counts.loc[smp].sum()).to_numpy()
+        tot = counts.loc[smp].sum()
+        frac = (counts.loc[smp] / tot).to_numpy() if tot else np.zeros(len(slices))
         edges = np.concatenate([[0], np.cumsum(frac)])
         for s, a0, a1 in zip(slices, edges[:-1], edges[1:]):
             if a1 - a0 <= 0:
@@ -64,28 +68,28 @@ def pie(counts, what, path):
                 lab.append({"x": r * np.sin(m), "y": r * np.cos(m), "sample": smp, "slice": s,
                             "label": f"{100 * (a1 - a0):.0f}%"})
     poly = pd.concat(poly, ignore_index=True)
-    lab = pd.DataFrame(lab)
-    title = {smp: f"{smp}\n{int(counts.loc[smp].sum()):,} {what}" for smp in panels}
+    lab = pd.DataFrame(lab, columns=["x", "y", "sample", "slice", "label"])
+    title = {smp: f"{smp}\n{counts.loc[smp].sum():,.0f} {what}" for smp in panels}
     for d in (poly, lab):
         d["sample"] = pd.Categorical(d["sample"].map(title), categories=[title[p] for p in panels])
-        d["slice"] = pd.Categorical(d["slice"].map(LABEL), categories=[LABEL[s] for s in slices])
+        d["slice"] = pd.Categorical(d["slice"].map(label), categories=[label(s) for s in slices])
     ncol = min(4, len(panels))
     nrow = int(np.ceil(len(panels) / ncol))
     p = (ggplot(poly, aes("x", "y", group="grp", fill="slice"))
          + geom_polygon(color="white", size=0.3)
          + geom_text(lab, aes("x", "y", label="label"), inherit_aes=False, size=8, color="black")
          + facet_wrap("sample", ncol=ncol)
-         + scale_fill_manual(values={LABEL[s]: COLOR[s] for s in slices})
+         + scale_fill_manual(values={label(s): COLOR[s] for s in slices})
          + scale_x_continuous(limits=(-1.38, 1.38), expand=(0, 0))
          + scale_y_continuous(limits=(-1.38, 1.38), expand=(0, 0))
          + coord_fixed()
          + labs(fill="")
          + theme_void(base_size=10)
-         + theme(figure_size=(3.0 * ncol + 1.6, 3.1 * nrow), legend_position="right",
+         + theme(figure_size=(3.0 * ncol + 1.8, 3.1 * nrow), legend_position="right",
                  strip_text=element_text(size=9, margin={"b": 4, "units": "pt"}),
                  panel_spacing=0.03, plot_margin=0.04))
     p.save(path, dpi=200, verbose=False)
 
 
 pie(counts, "reads", sm.output.png)
-pie(mapped, "mapped reads", sm.output.png_mapped)
+pie(counts.drop(columns="unmapped", errors="ignore"), "mapped reads", sm.output.png_mapped)

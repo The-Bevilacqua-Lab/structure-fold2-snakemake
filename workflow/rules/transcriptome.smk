@@ -62,32 +62,27 @@ if TRANSCRIPT_SOURCE == "gffread" and not GENOTYPE_MODE:   # genotype mode: geno
                 "python3 workflow/scripts/transcriptome/filter_extracted_seqs.py --input {input} --output {output} > {log} 2>&1"
 
 
-_EXTRA_RNA_FROM_ANNOTATION = [k for k, v in EXTRA_RNA.items() if "annotation" in v]
-if _EXTRA_RNA_FROM_ANNOTATION:
+if NCRNA_GFF:
 
-    rule gffread_extract_extra_rna:
+    rule gffread_extract_ncrna:
         """
-        Extract ncRNA / lncRNA sequences from a genome with gffread, when they are given as a
-        GFF3/GTF (ncrna_gff/gtf, lncrna_gff/gtf) instead of a FASTA. With <kind>_noncoding_only
-        (default true) transcripts with a CDS are discarded (gffread --nc).
+        Extract the ncRNA set from the genome with gffread when it is given as an annotation
+        (ncrna_gff, GFF3 or GTF). Only transcripts without a CDS are kept (--nc), so a full
+        annotation can be given.
         """
         input:
-            genome=lambda wc: EXTRA_RNA[wc.kind]["genome"],
-            annotation=lambda wc: EXTRA_RNA[wc.kind]["annotation"],
+            genome=config["genome"],
+            annotation=NCRNA_GFF,
         output:
-            f"{TMP}/resources/{{kind}}_gffread.fa"
-        wildcard_constraints:
-            kind="|".join(_EXTRA_RNA_FROM_ANNOTATION)
-        params:
-            nc=lambda wc: "--nc" if EXTRA_RNA[wc.kind]["noncoding_only"] else "",
+            NCRNA_SET
         conda:
             "../envs/gffread.yaml"
         log:
-            "logs/gffread/{kind}.log"
+            "logs/gffread/ncrna.log"
         message:
-            "Extracting {wildcards.kind} sequences with gffread"
+            "Extracting ncRNA sequences with gffread"
         shell:
-            "gffread {input.annotation} -g {input.genome} {params.nc} -w {output} > {log} 2>&1"
+            "gffread {input.annotation} -g {input.genome} --nc -w {output} > {log} 2>&1"
 
 
 rule prepare_transcriptome:
@@ -97,7 +92,7 @@ rule prepare_transcriptome:
     Base sequences come from _source_transcriptome (either the gffread
     pipeline output or the user-supplied FASTA, depending on
     transcript_source). Any extras from _extra_transcriptome_fastas
-    (positive controls, ncRNAs, lncRNAs) are appended after the base sequences;
+    (positive control, ncRNA set) are appended after the base sequences;
     a record whose ID already appeared earlier is dropped (logged).
     """
     input:

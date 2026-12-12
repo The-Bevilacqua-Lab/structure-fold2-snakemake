@@ -1,146 +1,67 @@
 ############################################################################
-# Read composition by target type, and the self-contained HTML QC report
+# Read composition by transcript biotype, and the self-contained HTML QC report
 ############################################################################
 
 REPORT_HTML = f"{config['output_dir']}/qc/report.html"
 COMPOSITION_DIR = f"{config['output_dir']}/qc/read_composition"
-COMPOSITION_SUMMARY = f"{config['output_dir']}/qc/read_composition_summary.tsv"
+COMPOSITION_BIOTYPES = f"{config['output_dir']}/qc/read_composition_by_biotype.tsv"
 COMPOSITION_PIE = f"{config['output_dir']}/qc/read_composition_pie.png"
 COMPOSITION_PIE_MAPPED = f"{config['output_dir']}/qc/read_composition_pie_mapped.png"
-COMPOSITION_PIE_TSV = f"{config['output_dir']}/qc/read_composition_pie.tsv"
-# lncRNA is its own type only when an lncRNA set is configured (lncrna_fasta / lncrna_gff / lncrna_gtf)
-COMPOSITION_TYPES = (["mRNA", "rRNA", "ncRNA"] + (["lncRNA"] if "lncrna" in EXTRA_RNA else [])
-                     + ["positive_control", "other"])
-# Pie slices: a read goes to the first of these types its forward-strand alignments hit, else
-# "other" (other ncRNA, positive control, unannotated, antisense-only), or "unmapped"
-if not config.get("read_composition_priority"):     # default list: keep the types this run has
-    READ_COMPOSITION_PRIORITY = [t for t in READ_COMPOSITION_PRIORITY if t in COMPOSITION_TYPES]
-_bad_priority = [t for t in READ_COMPOSITION_PRIORITY if t not in COMPOSITION_TYPES or t == "other"]
-if _bad_priority:
-    raise ValueError(f"read_composition_priority: unknown type(s) {_bad_priority}; "
-                     f"choose from {[t for t in COMPOSITION_TYPES if t != 'other']}")
-PIE_SLICES = list(READ_COMPOSITION_PRIORITY) + ["other", "unmapped"]
 
 
-rule transcript_categories:
+rule transcript_read_counts:
     """
-    Transcript ID -> target type, from the FASTAs the transcriptome was built from:
-    base transcriptome = mRNA (records whose header carries an Ensembl-style transcript_biotype
-    other than protein_coding: rRNA -> rRNA, else ncRNA), the rRNA set = rRNA, the ncRNA set =
-    ncRNA (rRNA where its gff/gtf marks the transcript as rRNA), the lncRNA set = lncRNA,
-    positive_control_fasta = positive_control. Later sources override earlier ones.
+    Reads of one sample on each transcript, from every read in the merged, unfiltered SAM
+    (transcript_read_counts.py). Only forward-strand alignments count, as in the reactivity:
+    unique = reads with one forward alignment; multimapped = reads with n > 1, each alignment
+    getting 1/n of the read; total = unique + multimapped. The summary has the sample's total,
+    unmapped, mapped, unique, multimapped and antisense-only (no forward alignment) reads.
     """
     input:
-        base=_source_transcriptome,
-        extras=_extra_transcriptome_fastas,
+        f"{TMP}/output/se/{{sample}}/{{sample}}_trimmed_mapped.sam",
     output:
-        f"{TMP}/resources/transcript_categories.tsv",
-    params:
-        # gffread headers carry no biotype: label the base records from the annotation(s) they came from
-        base_ann=" ".join(
-            [f"--base-annotation {g}{GENOTYPE_SEP} {GENOTYPES[g]['gff']}" for g in GENOTYPE_NAMES] if GENOTYPE_MODE
-            else ([f"--base-annotation - {config['gff']}"] if TRANSCRIPT_SOURCE == "gffread" else [])),
-        sets=" ".join(
-            [f"--set ncRNA {EXTRA_RNA['ncrna']['fasta']} {EXTRA_RNA['ncrna'].get('annotation', '')}".rstrip()
-             if "ncrna" in EXTRA_RNA else ""]
-            + [f"--set lncRNA {EXTRA_RNA['lncrna']['fasta']}" if "lncrna" in EXTRA_RNA else ""]
-            + [f"--set rRNA {EXTRA_RNA['rrna']['fasta']}" if "rrna" in EXTRA_RNA else ""]
-            + [f"--set positive_control {config['positive_control_fasta']}"
-               if config.get("positive_control_fasta") else ""]),
+        counts=f"{COMPOSITION_DIR}/{{sample}}_transcript_counts.tsv",
+        summary=f"{COMPOSITION_DIR}/{{sample}}_read_summary.tsv",
+    log:
+        "logs/transcript_read_counts/{sample}.log",
     conda:
-        "../envs/biopython.yaml"
-    log:
-        "logs/transcript_categories.log",
-    shell:
-        "python3 workflow/scripts/qc_plots/transcript_categories.py --base {input.base} {params.base_ann} {params.sets} "
-        "--out {output} > {log} 2>&1"
+        "../envs/plotnine.yaml"
+    script:
+        "../scripts/qc_plots/transcript_read_counts.py"
 
 
-rule read_composition:
+rule tally_read_biotypes:
     """
-    Reads of one sample by target type (mRNA / rRNA / ncRNA / lncRNA / positive control), from
-    every read in the merged, unfiltered SAM (unmapped reads included). Only forward-strand
-    alignments give a type, as in the reactivity (sam_filter drops reverse-strand ones):
-      unique_<type>  reads with exactly one alignment
-      typed_<type>   reads whose forward alignments all hit that one type (reads shared between
-                     isoforms or rRNA copies are kept); type_ambiguous = reads hitting >1 type;
-                     antisense_only = mapped reads with no forward alignment
-      pie_<slice>    every read in one slice: the first read_composition_priority type it hits,
-                     else other; unmapped reads -> unmapped
-    bowtie2 (-a) writes all alignments of a read together, so reads are grouped in one pass.
+    Reads per biotype in each sample: the transcript counts joined to transcript_annotations
+    (transcript ID, biotype). One row per sample x biotype with total, unique and multimapped
+    reads; transcripts not in the annotation are unannotated (the positive control is
+    positive_control), plus antisense-only and unmapped rows, so each sample sums to its reads.
     """
     input:
-        sam=f"{TMP}/output/se/{{sample}}/{{sample}}_trimmed_mapped.sam",
-        categories=f"{TMP}/resources/transcript_categories.tsv",
+        counts=expand(f"{COMPOSITION_DIR}/{{sample}}_transcript_counts.tsv", sample=SAMPLES),
+        summaries=expand(f"{COMPOSITION_DIR}/{{sample}}_read_summary.tsv", sample=SAMPLES),
+        annotations=[TRANSCRIPT_ANNOTATIONS] if TRANSCRIPT_ANNOTATIONS else [],
     output:
-        f"{COMPOSITION_DIR}/{{sample}}.tsv",
-    log:
-        "logs/read_composition/{sample}.log",
-    conda:
-        "../envs/samtools.yaml"
+        COMPOSITION_BIOTYPES,
     params:
-        awk="workflow/scripts/qc_plots/read_composition.awk",
-        types=" ".join(COMPOSITION_TYPES),
-        pie=" ".join(READ_COMPOSITION_PRIORITY),
-    shell:
-        """
-        mkdir -p $(dirname {output})
-        samtools view {input.sam} 2> {log} \
-            | awk -F'\\t' -v OFS='\\t' -v s="{wildcards.sample}" -v types="{params.types}" -v pie="{params.pie}" \
-                  -f {params.awk} {input.categories} - \
-            > {output} 2>> {log}
-        """
-
-
-rule aggregate_read_composition:
-    """One row per sample: total / unmapped / mapped / unique / multimapped reads, reads by target
-    type, and the pie slices (pie_<slice> counts, pie_<slice>_pct of all reads)."""
-    input:
-        expand(f"{COMPOSITION_DIR}/{{sample}}.tsv", sample=SAMPLES),
-    output:
-        COMPOSITION_SUMMARY,
+        positive_control=POSITIVE_CONTROL_NAME if config.get("positive_control_fasta") else "",
+        genotype_sep=GENOTYPE_SEP if GENOTYPE_MODE else "",
     log:
-        "logs/aggregate_read_composition.log",
-    run:
-        long = pd.concat([pd.read_csv(f, sep="\t") for f in input], ignore_index=True)
-        wide = long.pivot(index="sample", columns="metric", values="reads").reindex(SAMPLES)
-        out = pd.DataFrame(index=wide.index)
-        out["total_reads"] = wide["total_reads"]
-        out["unmapped_reads"] = wide["unmapped_reads"]
-        out["mapped_pct"] = 100 * wide["mapped_reads"] / wide["total_reads"]
-        out["mapped_reads"] = wide["mapped_reads"]
-        out["unique_reads"] = wide["unique_reads"]
-        out["multimapped_reads"] = wide["multimapped_reads"]
-        out["unique_pct_of_mapped"] = 100 * wide["unique_reads"] / wide["mapped_reads"]
-        for t in COMPOSITION_TYPES:
-            out[f"unique_{t}_pct"] = 100 * wide[f"unique_{t}"] / wide["unique_reads"]
-        for t in COMPOSITION_TYPES:
-            out[f"typed_{t}_pct"] = 100 * wide[f"typed_{t}"] / wide["mapped_reads"]
-        out["type_ambiguous_pct"] = 100 * wide["type_ambiguous"] / wide["mapped_reads"]
-        out["antisense_only_pct"] = 100 * wide["antisense_only"] / wide["mapped_reads"]
-        for s in PIE_SLICES:
-            out[f"pie_{s}_pct"] = 100 * wide[f"pie_{s}"] / wide["total_reads"]
-        for t in COMPOSITION_TYPES:
-            out[f"unique_{t}"] = wide[f"unique_{t}"]
-            out[f"typed_{t}"] = wide[f"typed_{t}"]
-        out["type_ambiguous"] = wide["type_ambiguous"]
-        out["antisense_only"] = wide["antisense_only"]
-        for s in PIE_SLICES:
-            out[f"pie_{s}"] = wide[f"pie_{s}"]
-        out.round(3).to_csv(output[0], sep="\t")
+        "logs/tally_read_biotypes.log",
+    conda:
+        "../envs/plotnine.yaml"
+    script:
+        "../scripts/qc_plots/tally_biotypes.py"
 
 
 rule plot_read_composition_pie:
-    """One pie per sample (+ all samples pooled): mRNA / rRNA / lncRNA / other / unmapped; and the same
-    for mapped reads only (no unmapped slice)."""
+    """One pie per sample (+ all samples pooled) of reads by biotype, with unmapped reads; and the
+    same for mapped reads only."""
     input:
-        COMPOSITION_SUMMARY,
+        COMPOSITION_BIOTYPES,
     output:
         png=COMPOSITION_PIE,
         png_mapped=COMPOSITION_PIE_MAPPED,
-        tsv=COMPOSITION_PIE_TSV,
-    params:
-        slices=PIE_SLICES,
     log:
         "logs/plot_read_composition_pie.log",
     conda:
@@ -154,7 +75,7 @@ def report_inputs(wildcards):
     out = config["output_dir"]
     d = {
         "alignment": f"{out}/qc/alignment_stats_summary.tsv",
-        "composition": COMPOSITION_SUMMARY,
+        "composition": COMPOSITION_BIOTYPES,
         "composition_pie": COMPOSITION_PIE,
         "composition_pie_mapped": COMPOSITION_PIE_MAPPED,
         "specificity_plot": f"{out}/qc/specificity_plot.png",
@@ -173,13 +94,14 @@ def report_inputs(wildcards):
         d["upset_merged"] = f"{out}/qc/covered_transcripts_upset_merged.png"
     if config.get("positive_control_fasta"):
         d["positive_control"] = f"{out}/qc/positive_control_alignment_summary.tsv"
-    if POSITIVE_CONTROL_IS_P4P6:
-        # only the final reactivities: depth-matched when depth matching is on (built from the
-        # 3' bias-corrected stops when that is on too), else the standard ones
-        p4p6_qc = f"{out}/qc/depth_matched" if DEPTH_MATCHING else f"{out}/qc"
-        d["p4p6_all"] = f"{p4p6_qc}/p4p6_all_samples.png"
-        d["p4p6_roc"] = f"{p4p6_qc}/p4p6_roc.png"
-        d["p4p6_auc"] = f"{p4p6_qc}/p4p6_auc.csv"
+    # only the final reactivities: depth-matched when depth matching is on (built from the
+    # 3' bias-corrected stops when that is on too), else the standard ones
+    pc_qc = f"{out}/qc/depth_matched" if DEPTH_MATCHING else f"{out}/qc"
+    if POSITIVE_CONTROL_STRUCTURE:
+        d["pc_roc"] = f"{pc_qc}/positive_control_roc.png"
+        d["pc_auc"] = f"{pc_qc}/positive_control_auc.csv"
+    if POSITIVE_CONTROL_XRNA:
+        d["pc_structure"] = f"{pc_qc}/positive_control_structure_all_samples.png"
     if BIAS_CORRECTION:
         d["bias_models"] = expand(f"{out}/{{id}}/3prime_bias_correction/model.tsv", id=IDS)
         d["bias_coverage_plots"] = expand(f"{out}/{{id}}/3prime_bias_correction/coverage_residual_metagene.png", id=IDS)
@@ -221,11 +143,11 @@ def _report_settings():
         "3_prime_bias_correction": BIAS_CORRECTION,
         "depth_matching": DEPTH_MATCHING,
         "heat correction (temperature column)": HEAT_CORRECTION,
-        "positive_control_name": config.get("positive_control_name", "—"),
-        "ncRNA set": EXTRA_RNA.get("ncrna", {}).get("source", "—"),
-        "lncRNA set": EXTRA_RNA.get("lncrna", {}).get("source", "—"),
-        "rRNA set": EXTRA_RNA.get("rrna", {}).get("source", "—"),
-        "read_composition_priority": " > ".join(READ_COMPOSITION_PRIORITY),
+        "positive_control_name": POSITIVE_CONTROL_NAME or "—",
+        "positive_control_structure": POSITIVE_CONTROL_STRUCTURE or "—",
+        "positive_control_roc_reactive_pairs": " ".join(POSITIVE_CONTROL_REACTIVE_PAIRS) or "—",
+        "ncRNA set": NCRNA_SOURCE or "—",
+        "transcript_annotations": TRANSCRIPT_ANNOTATIONS or "—",
     }
     if TRANSCRIPT_SOURCE == "gffread":
         s["cds_only"] = CDS_ONLY
@@ -236,6 +158,9 @@ def _report_settings():
     if BIAS_CORRECTION:
         s["3_prime_bias_reference"] = BIAS_REFERENCE
         s["3_prime_bias_training"] = BIAS_TRAINING
+        s["3_prime_bias_coding_only"] = BIAS_CODING_ONLY
+        if BIAS_TRANSCRIPTS:
+            s["3_prime_bias_transcripts"] = BIAS_TRANSCRIPTS
     if GENOTYPE_MODE:
         for g in GENOTYPE_NAMES:
             s[f"genotype {g}"] = f"{GENOTYPES[g]['genome']} + {GENOTYPES[g]['gff']}"
@@ -245,13 +170,11 @@ def _report_settings():
         for r, spec in GENOME_CHECK_REFS.items():
             s[f"genome_check ({r})"] = (f"{spec['index'] or spec['genome']} + "
                                        f"{spec['annotation'] or 'no annotation'}")
-    s["reactivity_normalization"] = REACTIVITY_NORMALIZATION + (
-        f" (>= {REACTIVITY_MIN_GU} G/U positions)" if REACTIVITY_NORMALIZATION == "gu" else "")
+    s["gu_normalization"] = (f"on (>= {GU_NORMALIZATION_MIN_GU} G/U positions)" if GU_NORMALIZATION
+                             else "off (mean over all positions)")
     if DEPTH_MATCHING:
         s["depth_matching_draws"] = DEPTH_MATCHING_DRAWS
         s["depth_matching_match_minus"] = DEPTH_MATCHING_MATCH_MINUS
-        s["depth_matching_normalization"] = DEPTH_MATCHING_NORMALIZATION + (
-            f" (>= {DEPTH_MATCHING_MIN_GU} G/U positions)" if DEPTH_MATCHING_NORMALIZATION == "gu" else "")
     return s
 
 
@@ -267,8 +190,6 @@ rule qc_report:
         samples=samples_runs.astype(str).to_dict(orient="list"),
         ids=IDS,
         multiqc_link="multiqc_fastp/multiqc_report.html" if TRIMMER == "fastp" else "",
-        composition_types=COMPOSITION_TYPES,
-        pie_slices=PIE_SLICES,
         genotype_names=GENOTYPE_NAMES,
     log:
         "logs/qc_report.log",

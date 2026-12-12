@@ -200,7 +200,7 @@ rule depth_matching_key_map:
 rule combine_rtsc_minus_pooled_genotype:
     """Pool the -DMS RT-stops of every -DMS sample of one genotype (all temperatures and replicates).
     Without pool_minus_across_genotypes, each ID's reactivity, depth-matched reactivity and 3' bias
-    before/after plot use its own genotype's pool, so the shared positive control / ncRNAs / lncRNAs
+    before/after plot use its own genotype's pool, so the shared positive control / ncRNAs
     also get only that genotype's -DMS."""
     input:
         lambda wc: [f"{TMP}/output/se/{s}/{s}_trimmed_mapped_filtered.rtsc"
@@ -366,39 +366,43 @@ rule upset_covered_transcripts_genotype:
 
 
 # ---------------------------------------------------------------------------
-# Per-genotype annotation: protein-coding list (3' bias training) and per-position UTR/CDS labels,
+# Per-genotype annotation: 3' bias training candidates and per-position UTR/CDS labels,
 # each made on the genotype's own IDs and then renamed <genotype>__<id>.
 # ---------------------------------------------------------------------------
 if BIAS_CORRECTION:
 
-    rule bias_protein_coding_transcripts_genotype:
-        """One genotype's protein-coding transcripts, renamed <genotype>__<id>."""
+    rule bias_training_candidates_genotype:
+        """One genotype's training candidates (as bias_training_candidates, on the genotype's own
+        transcripts, IDs and GFF), renamed <genotype>__<id>."""
         input:
-            annotation=lambda wc: genotype_annotation(wc.genotype),
             fasta=_genotype_source,
+            ids=BIAS_TRANSCRIPTS or [],
+            gff=(lambda wc: GENOTYPES[wc.genotype]["gff"]) if BIAS_CODING_ONLY else [],
         output:
-            f"{BIAS_TMP}/protein_coding_transcripts_{{genotype}}.txt",
+            f"{BIAS_TMP}/training_candidates_{{genotype}}.txt",
         log:
-            "logs/bias_protein_coding_transcripts/{genotype}.log",
+            "logs/bias_training_candidates/{genotype}.log",
         conda:
             "../envs/metagene.yaml"
         params:
             prefix=lambda wc: f"{wc.genotype}{GENOTYPE_SEP}",
+            ids=f"--ids {BIAS_TRANSCRIPTS}" if BIAS_TRANSCRIPTS else "",
+            cds=lambda wc, input: f"--cds {input.gff}" if BIAS_CODING_ONLY else "",
         shell:
             """
-            python3 workflow/scripts/three_prime_end_bias/list_protein_coding_transcripts.py \
-                --annotation {input.annotation} --fasta {input.fasta} --output {output}.tmp >{log} 2>&1
+            python3 workflow/scripts/three_prime_end_bias/list_bias_candidates.py \
+                --fasta {input.fasta} {params.ids} {params.cds} --output {output}.tmp >{log} 2>&1
             awk -v p="{params.prefix}" 'NF {{ print p $0 }}' {output}.tmp > {output} && rm {output}.tmp
             """
 
-    rule bias_protein_coding_transcripts_combined:
-        """Both genotypes' protein-coding transcripts (3' bias training candidates)."""
+    rule bias_training_candidates_combined:
+        """Both genotypes' 3' bias training candidates."""
         input:
-            expand(f"{BIAS_TMP}/protein_coding_transcripts_{{genotype}}.txt", genotype=GENOTYPE_NAMES),
+            expand(f"{BIAS_TMP}/training_candidates_{{genotype}}.txt", genotype=GENOTYPE_NAMES),
         output:
-            f"{BIAS_TMP}/protein_coding_transcripts.txt",
+            f"{BIAS_TMP}/training_candidates.txt",
         log:
-            "logs/bias_protein_coding_transcripts/combined.log",
+            "logs/bias_training_candidates/combined.log",
         shell:
             "cat {input} > {output} 2> {log}"
 

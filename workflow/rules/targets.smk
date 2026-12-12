@@ -18,7 +18,7 @@ def get_all_targets(wildcards):
             f"{out}/qc/specificity_plot.png",
             f"{out}/qc/metagene/metagene_depth.png",
             f"{out}/qc/metagene/metagene_rtsc.png",
-            f"{out}/qc/read_composition_summary.tsv",
+            f"{out}/qc/read_composition_by_biotype.tsv",
             f"{out}/qc/read_composition_pie.png",
             f"{out}/qc/read_composition_pie_mapped.png",
             f"{out}/qc/report.html",
@@ -44,14 +44,12 @@ def get_all_targets(wildcards):
     if config.get("positive_control_fasta"):
         targets += [f"{out}/qc/positive_control_alignment_summary.tsv"]
 
-    if POSITIVE_CONTROL_IS_P4P6:
-        targets += (
-            expand("{out}/{id}/p4p6_react.png", out=out, id=IDS)
-            + [
-                f"{out}/qc/p4p6_all_samples.png",
-                f"{out}/qc/p4p6_roc.png",
-            ]
-        )
+    if POSITIVE_CONTROL_STRUCTURE:
+        targets += [f"{out}/qc/positive_control_roc.png"]
+    if POSITIVE_CONTROL_XRNA:
+        targets += expand("{out}/{id}/positive_control_structure.png", out=out, id=IDS) + [
+            f"{out}/qc/positive_control_structure_all_samples.png"
+        ]
 
     if config.get("specificity_comparison_runs"):
         targets += [f"{out}/qc/specificity_comparison.png"]
@@ -75,8 +73,10 @@ def get_all_targets(wildcards):
         targets += expand("{out}/depth_matched/{id}/reactivity.csv", out=out, id=IDS)
         if not GENOTYPE_MODE:   # the two genotypes' matched RT-stops sit under different names
             targets += [f"{out}/qc/depth_matched/rt_stop_replicate_correlation.png"]
-        if POSITIVE_CONTROL_IS_P4P6:
-            targets += [f"{out}/qc/depth_matched/p4p6_roc.png", f"{out}/qc/depth_matched/p4p6_all_samples.png"]
+        if POSITIVE_CONTROL_STRUCTURE:
+            targets += [f"{out}/qc/depth_matched/positive_control_roc.png"]
+        if POSITIVE_CONTROL_XRNA:
+            targets += [f"{out}/qc/depth_matched/positive_control_structure_all_samples.png"]
 
     if HEAT_CORRECTION:
         targets += expand(
