@@ -18,7 +18,7 @@ def get_all_targets(wildcards):
             f"{out}/qc/specificity_plot.png",
             f"{out}/qc/metagene/metagene_depth.png",
             f"{out}/qc/metagene/metagene_rtsc.png",
-            f"{out}/qc/read_composition_summary.tsv",
+            f"{out}/qc/read_composition_by_biotype.tsv",
             f"{out}/qc/read_composition_pie.png",
             f"{out}/qc/read_composition_pie_mapped.png",
             f"{out}/qc/report.html",

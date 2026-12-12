@@ -14,7 +14,7 @@ import os
 import sys
 
 import pandas as pd
-from plotnine import (aes, coord_cartesian, element_blank, element_text, facet_wrap, geom_col, ggplot, guide_legend, guides, labs,
+from plotnine import (aes, coord_cartesian, element_blank, element_text, geom_col, ggplot, guide_legend, guides, labs,
                       scale_fill_manual, scale_y_continuous, theme, theme_bw)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # workflow/scripts
@@ -25,12 +25,7 @@ sm = snakemake  # noqa: F821  (injected by Snakemake)
 sys.stderr = open(sm.log[0], "w")
 inp = dict(sm.input.items())
 P = sm.params
-TYPES = list(P.composition_types)
 DISPLAY_SCALE = 0.85   # on-screen size relative to each figure's saved physical size
-TYPE_LABEL = {"mRNA": "mRNA", "rRNA": "rRNA", "ncRNA": "ncRNA", "lncRNA": "lncRNA", "positive_control": "positive control",
-              "other": "other"}
-TYPE_COLOR = {"mRNA": "#2a6fb0", "rRNA": "#d1495b", "ncRNA": "#e08a1e", "lncRNA": "#b5487a", "positive_control": "#3a9e5c",
-              "other": "#9a9a9a"}
 
 CSS = """
 /* Layout: logo + title header over a green rule; sticky section index on the left, report on the right.
@@ -176,87 +171,31 @@ body += img_tag(p_aln, "Read alignment per sample")
 add("mapping", "Read mapping", body)
 
 # ----------------------------------------------------------------- composition
-comp = pd.read_csv(inp["composition"], sep="\t").set_index("sample")
-PIE = list(P.pie_slices)
-body = ('<p class="note"><b>Pie</b>: every read that entered Bowtie2, in one slice. A mapped read goes to the '
-        f'first of {" &gt; ".join(TYPE_LABEL[t] for t in PIE[:-2])} that its forward-strand alignments hit; '
-        'reads hitting none of those (other ncRNA, positive control, unannotated, or antisense-only) are '
-        '<i>other</i>. The last pie pools all samples. The second set of pies shows the mapped reads only '
-        '(antisense-only reads are mapped, and count as other).</p>')
+comp = pd.read_csv(inp["composition"], sep="\t", dtype={"sample": str})
+body = ('<p class="note">Reads by transcript biotype (<code>transcript_annotations</code>; transcripts not '
+        'in it are <i>unannotated</i>), from the merged alignments before mismatch filtering. Only '
+        'forward-strand alignments count, as in the reactivity; mapped reads with none are '
+        '<i>antisense-only</i>. A multimapped read is split evenly over its alignments, so every read '
+        'is counted once. The pies show the biotypes with the most reads; the rest are <i>other</i>. '
+        'The last pie pools all samples. Full counts (total, unique, multimapped per biotype and '
+        'sample): <code>qc/read_composition_by_biotype.tsv</code>.</p>')
 body += img_tag(inp["composition_pie"], "Where the reads go: all reads")
 body += img_tag(inp["composition_pie_mapped"], "Where the reads go: mapped reads only")
-body += ('<p class="note">Only forward-strand alignments give a type, as in the reactivity (reverse-strand '
-         'alignments are dropped by the mismatch filter); mapped reads with none are <i>antisense-only</i>. '
-         '<b>Unique</b>: reads with exactly one alignment, as % of uniquely mapped reads. '
-         '<b>By type</b>: reads whose forward alignments all fall in one target type (reads shared between isoforms '
-         'of an mRNA or between rRNA copies are kept), as % of all mapped reads; reads hitting more than one '
-         'type are <i>type-ambiguous</i>. Multicopy RNAs (rRNA, tRNA) are mostly multimapped, so the unique '
-         'measure under-counts ncRNA. Counts are from the merged alignments before mismatch filtering.</p>')
-show = comp[["total_reads", "mapped_pct", "mapped_reads", "unique_reads", "unique_pct_of_mapped"]
-            + [f"unique_{t}_pct" for t in TYPES] + [f"typed_{t}_pct" for t in TYPES]
-            + ["type_ambiguous_pct", "antisense_only_pct"]].copy()
-show.columns = (["reads", "% mapped", "mapped reads", "unique reads", "% unique"]
-                + [f"unique: % {TYPE_LABEL[t]}" for t in TYPES]
-                + [f"by type: % {TYPE_LABEL[t]}" for t in TYPES] + ["% type-ambiguous", "% antisense-only"])
-body += table(show, intcols=("reads", "mapped reads", "unique reads"))
-PANELS = ["Uniquely mapped reads (% of unique)", "All mapped reads, by type (% of mapped)"]
-rows = []
-for prefix, panel in zip(["unique", "typed"], PANELS):
-    for t in TYPES:
-        v = comp[f"{prefix}_{t}_pct"].fillna(0)
-        if t == "other" and v.sum() == 0:
-            continue
-        rows.append(pd.DataFrame({"sample": comp.index, "type": TYPE_LABEL[t], "pct": v.to_numpy(), "panel": panel}))
-rows.append(pd.DataFrame({"sample": comp.index, "type": "type-ambiguous",
-                          "pct": comp["type_ambiguous_pct"].fillna(0).to_numpy(), "panel": PANELS[1]}))
-rows.append(pd.DataFrame({"sample": comp.index, "type": "antisense-only",
-                          "pct": comp["antisense_only_pct"].fillna(0).to_numpy(), "panel": PANELS[1]}))
-comp_long = [d for d in rows if d.pct.sum() > 0 or d.type.iloc[0] == "mRNA"]   # drop types absent everywhere
-type_levels = ["antisense-only", "type-ambiguous"] + [TYPE_LABEL[t] for t in reversed(TYPES)]   # mRNA at the bottom
-comp_long = pd.concat(comp_long, ignore_index=True)
-comp_long["type"] = pd.Categorical(comp_long["type"], categories=type_levels)
-comp_long["sample"] = pd.Categorical(comp_long["sample"], categories=list(comp.index))
-comp_long["panel"] = pd.Categorical(comp_long["panel"], categories=PANELS)
-fills = {TYPE_LABEL[t]: TYPE_COLOR[t] for t in TYPES}
-fills["type-ambiguous"] = "#c9c9c9"
-fills["antisense-only"] = "#ececec"
-p_comp = (ggplot(comp_long, aes("sample", "pct", fill="type"))
-          + geom_col(width=0.75)
-          + facet_wrap("panel", ncol=2)
-          + scale_fill_manual(values=fills, breaks=[x for x in reversed(type_levels) if x in set(comp_long["type"])])
-          + scale_y_continuous(expand=(0, 0)) + coord_cartesian(ylim=(0, 100))   # zoom, never drop bars
-          + labs(x="", y="% of reads", fill="")
-          + theme_bw(base_size=10)
-          + theme(figure_size=(max(9, 1.1 * len(comp) + 4), 4), legend_position="right",
-                  axis_text_x=element_text(rotation=45, ha="right"),
-                  panel_grid_major_x=element_blank(), panel_grid_minor=element_blank()))
-body += img_tag(p_comp, "Mapped reads by target type")
-add("composition", "Read composition by target type", body)
-
-# ----------------------------------------------------------------- genome check
-if "genome_check_summary" in inp:
-    gc = pd.read_csv(inp["genome_check_summary"], sep="\t").set_index("sample")
-    body = ('<p class="note">Reads Bowtie2 could not align to the transcriptome, aligned to the genome with HISAT2 '
-            '(splice-aware, end-to-end, up to 10 loci per read) and placed by their 5′ end. '
-            '<b>transcriptome exon</b>: in an exon of a transcript the reads were aligned to (typically an '
-            'unannotated splice junction or indel); <b>&lt;biotype&gt; exon</b>: exon of an annotated transcript '
-            'left out of the transcriptome; <b>intron</b>, <b>antisense</b> (inside a gene on the other strand only) '
-            'and <b>intergenic</b>. Category percentages are of the transcriptome-unaligned reads; BAMs are in '
-            '<code>genome_check/</code>.</p>')
-    pct_cols = [c for c in gc.columns if c.endswith("_pct")]
-    show = gc[["total_reads", "transcriptome_unaligned", "pct_of_total_unaligned", "genome_aligned",
-               "pct_unaligned_on_genome", "genome_aligned_unique"] + pct_cols].copy()
-    show.columns = (["total reads", "not on transcriptome", "% of total", "on genome", "% on genome", "on genome, 1 locus"]
-                    + [f"% {c[:-4]}" for c in pct_cols])
-    body += table(show, intcols=("total reads", "not on transcriptome", "on genome", "on genome, 1 locus"))
-    body += img_tag(inp["genome_check_plot"], "Transcriptome-unaligned reads by genome category")
-    loci = pd.read_csv(inp["genome_check_loci"], sep="\t", keep_default_na=False)
-    if len(loci):
-        body += "<h3>Loci with the most transcriptome-unaligned reads (top 20)</h3>"
-        cols = ["rank", "chrom", "strand", "start", "end", "reads", "pct_unique", "category", "gene_id", "gene_name"]
-        body += table(loci[cols].head(20).set_index("rank"), floatfmt="{:,.1f}", intcols=("start", "end", "reads"))
-        body += f'<p class="note">All {len(loci):,} top loci, with per-sample counts: <code>genome_check/top_loci.tsv</code>.</p>'
-    add("genome-check", "Transcriptome-unaligned reads on the genome", body)
+samples_order = list(dict.fromkeys(comp["sample"]))
+biotypes_order = list(dict.fromkeys(comp["biotype"]))
+mapped = comp[comp["biotype"] != "unmapped"]
+pct = (mapped.pivot(index="biotype", columns="sample", values="pct_of_mapped")
+       .reindex(index=[b for b in biotypes_order if b != "unmapped"], columns=samples_order))
+pct = pct[pct.fillna(0).sum(axis=1) > 0]
+body += "<h3>% of mapped reads by biotype</h3>" + table(pct)
+uniq = mapped.dropna(subset=["unique_reads"]).groupby("biotype", sort=False)[["unique_reads", "total_reads"]].sum()
+uniq = uniq[uniq["total_reads"] > 0]
+uniq["% unique"] = 100 * uniq["unique_reads"] / uniq["total_reads"]
+body += ('<h3>Uniquely mapped share by biotype (all samples)</h3><p class="note">Multicopy RNAs (rRNA, '
+         'tRNA) are mostly multimapped.</p>')
+body += table(uniq.rename(columns={"unique_reads": "unique reads", "total_reads": "reads"}),
+              intcols=("unique reads", "reads"))
+add("composition", "Read composition by biotype", body)
 
 # ----------------------------------------------------------------- positive control
 if "positive_control" in inp or "pc_structure" in inp or "pc_roc" in inp:

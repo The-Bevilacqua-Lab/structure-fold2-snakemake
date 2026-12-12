@@ -154,18 +154,15 @@ TRANSCRIPTOME_UPPER = f"{TMP}/resources/transcriptome_upper.fa"
 # Optional ncRNA set appended to the transcriptome before mapping (shared by both genotypes in
 # genotype mode), so reads from rRNA/tRNA/snoRNA/lncRNA/... map there and not to similar mRNA:
 # ncrna_fasta, or ncrna_gff (GFF3 or GTF) whose non-coding transcripts (no CDS, gffread --nc) are
-# extracted from genome, so a full annotation works. Its reads count as ncRNA in the
-# read-composition QC.
-# rrna_ids: transcript IDs (a list, or a file with one per line) counted as rRNA in the
-# read-composition QC, wherever they are in the transcriptome (base, ncRNA set).
+# extracted from genome, so a full annotation works.
 # ---------------------------------------------------------------------------
 _old_rna_keys = [k for k in config if k in ("ncrna_gtf", "ncrna_genome", "ncrna_noncoding_only")
-                 or k.startswith(("rrna_", "lncrna_")) and k != "rrna_ids"]
+                 or k.startswith(("rrna_", "lncrna_"))]
 if _old_rna_keys:
     raise ValueError(
         f"{_old_rna_keys}: the rRNA/ncRNA/lncRNA sets were merged into one ncRNA set. Use ncrna_fasta "
-        "or ncrna_gff (GFF3 or GTF, sequences from genome); put rRNA/lncRNA sequences in it, and list "
-        "rRNA transcript IDs under rrna_ids.")
+        "or ncrna_gff (GFF3 or GTF, sequences from genome); put rRNA/lncRNA sequences in it, and give "
+        "each transcript's biotype in transcript_annotations.")
 NCRNA_FASTA = config.get("ncrna_fasta") or None
 NCRNA_GFF = config.get("ncrna_gff") or None
 if NCRNA_FASTA and NCRNA_GFF:
@@ -176,23 +173,15 @@ if NCRNA_GFF and not config.get("genome"):
 NCRNA_SET = NCRNA_FASTA or (f"{TMP}/resources/ncrna_gffread.fa" if NCRNA_GFF else None)
 NCRNA_SOURCE = NCRNA_FASTA or (f"{NCRNA_GFF} (gffread from {config.get('genome')})" if NCRNA_GFF else None)
 
-_rrna = config.get("rrna_ids") or []
-RRNA_IDS_FILE = None    # a file of IDs (rule input), else the list goes on the command line
-RRNA_IDS = []
-if isinstance(_rrna, str):
-    if not os.path.exists(_rrna):
-        raise ValueError(f"rrna_ids: file not found: {_rrna} (give a list of IDs or a file, one per line)")
-    RRNA_IDS_FILE = _rrna
-else:
-    RRNA_IDS = [str(x) for x in _rrna]
-
-# Read-composition pie (report.smk): a read whose forward-strand alignments hit several types goes
-# to the first of these; reads hitting none of them are "other". Default rRNA > mRNA (mRNA alone
-# without rrna_ids).
-READ_COMPOSITION_PRIORITY = config.get("read_composition_priority") or (
-    ["rRNA", "mRNA"] if (RRNA_IDS or RRNA_IDS_FILE) else ["mRNA"])
-if isinstance(READ_COMPOSITION_PRIORITY, str):
-    READ_COMPOSITION_PRIORITY = READ_COMPOSITION_PRIORITY.replace(",", " ").split()
+# Read composition (report.smk): transcript_annotations = a table with a header line, transcript ID
+# then biotype (tab- or comma-separated). Reads are tallied per biotype; transcripts not listed
+# are "unannotated" (the positive control: "positive_control").
+if config.get("read_composition_priority"):
+    raise ValueError("read_composition_priority was removed: give each transcript's biotype in "
+                     "transcript_annotations instead (reads are tallied per biotype)")
+TRANSCRIPT_ANNOTATIONS = config.get("transcript_annotations") or None
+if TRANSCRIPT_ANNOTATIONS and not os.path.exists(TRANSCRIPT_ANNOTATIONS):
+    raise ValueError(f"transcript_annotations: file not found: {TRANSCRIPT_ANNOTATIONS}")
 
 # ---------------------------------------------------------------------------
 # Optional: estimate per-transcript relative abundance (RPKM and/or TPM)

@@ -96,8 +96,10 @@ pool_replicates: none
 # similar mRNA. Recommended with a coding-only transcriptome. One of:
 # ncrna_fasta: path/to/ncrna.fa
 # ncrna_gff: path/to/annotation.gff3          # GFF3 or GTF; non-coding transcripts extracted from genome
-# rrna_ids: [id1, id2]                        # or a file, one ID per line; counted as rRNA in the read-composition plots
-# read_composition_priority: [rRNA, mRNA]     # pie slice for a read that hits several types
+
+# Read composition by biotype (qc/read_composition_by_biotype.tsv and pies): a table with a header,
+# transcript ID then biotype (tab- or comma-separated). Unlisted transcripts count as unannotated.
+# transcript_annotations: path/to/transcript_annotations.tsv
 
 # --- 6. Extra outputs ---------------------------------------------------------
 
